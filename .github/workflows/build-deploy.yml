@@ -3,11 +3,14 @@ name: Build and deploy
 on:
   push:
     branches: [main]
+  # Pull requests only run the build check; nothing is pushed or deployed.
+  pull_request:
   workflow_dispatch:
 
 concurrency:
-  group: deploy-api
-  cancel-in-progress: false
+  # One deploy at a time; pull request checks get their own group per PR.
+  group: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'deploy-api' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   REGISTRY: ghcr.io
@@ -33,6 +36,7 @@ jobs:
   build:
     name: Build and push API image
     needs: verify
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04-arm
     permissions:
       contents: read
@@ -84,6 +88,7 @@ jobs:
   deploy:
     name: Trigger Dokploy deployment
     needs: build
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Check configuration

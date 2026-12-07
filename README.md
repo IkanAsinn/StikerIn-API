@@ -193,6 +193,8 @@ builds anything.
 3. **deploy**: pins the Dokploy application to the `:<sha>` image (`application.saveDockerProvider`) and
    triggers `application.deploy`. To roll back, re-run an older workflow.
 
+On a pull request only **verify** runs: nothing is pushed to GHCR or deployed.
+
 ### One-time setup
 
 **GitHub → Settings → Secrets and variables → Actions**
