@@ -4,13 +4,13 @@ public class UserResponse
 {
     public Guid Id { get; set; }
 
-    public string Email { get; set; } = string.Empty;
-
-    public string FirstName { get; set; } = string.Empty;
-
-    public string LastName { get; set; } = string.Empty;
-
     public IReadOnlyList<string> Roles { get; set; } = new List<string>();
+
+    public long QuotaBytes { get; set; }
+
+    public long UsedBytes { get; set; }
+
+    public long RemainingBytes { get; set; }
 
     public Guid CreatedById { get; set; }
 

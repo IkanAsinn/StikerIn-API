@@ -5,27 +5,26 @@ namespace StikerinApi.Models.Constants;
 /// </summary>
 public static class ResponseMessages
 {
-    public static class Auth
-    {
-        public const string Registered = "User registered successfully.";
-        public const string LoggedIn = "Login successful.";
-        public const string CurrentUserRetrieved = "Current user retrieved successfully.";
-    }
-
     public static class Users
     {
-        public const string Retrieved = "Users retrieved successfully.";
-        public const string RolesRetrieved = "Roles retrieved successfully.";
-        public const string RoleAssigned = "Role assigned successfully.";
-        public const string RoleRemoved = "Role removed successfully.";
+        public const string CurrentUserRetrieved = "Current user retrieved successfully.";
+        public const string CurrentUserDeleted = "Account and all backed up data deleted successfully.";
     }
 
-    public static class Products
+    public static class Files
     {
-        public const string Retrieved = "Products retrieved successfully.";
-        public const string RetrievedOne = "Product retrieved successfully.";
-        public const string Created = "Product created successfully.";
-        public const string Updated = "Product updated successfully.";
-        public const string Deleted = "Product deleted successfully.";
+        public const string UploadCreated = "Upload URL created successfully.";
+        public const string AlreadyUploaded = "File is already uploaded.";
+        public const string Confirmed = "File confirmed successfully.";
+        public const string DownloadCreated = "Download URL created successfully.";
+    }
+
+    public static class Packs
+    {
+        public const string ChangesRetrieved = "Pack changes retrieved successfully.";
+        public const string RetrievedOne = "Pack retrieved successfully.";
+        public const string Created = "Pack created successfully.";
+        public const string Updated = "Pack updated successfully.";
+        public const string Deleted = "Pack deleted successfully.";
     }
 }

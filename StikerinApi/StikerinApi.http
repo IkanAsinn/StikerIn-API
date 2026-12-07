@@ -1,79 +1,88 @@
 @baseUrl = http://localhost:5208
-@adminEmail = admin@stikerin.local
-# Must match the IdentitySeed:AdminPassword user secret.
-@adminPassword = Admin123!
+# An access token issued by Authentik for the Stikerin provider (see README.md, "Getting a token").
+@token = paste-an-authentik-access-token-here
 
 ### Health
 GET {{baseUrl}}/health
 
-### Register a user (gets the "User" role)
-POST {{baseUrl}}/api/v1/auth/register
-Content-Type: application/json
-
-{
-  "email": "jane@example.com",
-  "password": "Password123!",
-  "firstName": "Jane",
-  "lastName": "Doe"
-}
-
-### Login as the seeded admin
-# @name login
-POST {{baseUrl}}/api/v1/auth/login
-Content-Type: application/json
-
-{
-  "email": "{{adminEmail}}",
-  "password": "{{adminPassword}}"
-}
-
-@token = {{login.response.body.$.data.accessToken}}
-
-### Current user
-GET {{baseUrl}}/api/v1/auth/me
+### Current user (created on the first signed-in request)
+GET {{baseUrl}}/api/v1/users/me
 Authorization: Bearer {{token}}
 
-### List users (Admin)
-GET {{baseUrl}}/api/v1/users
+### Sync: every live pack (first sync / restore)
+# @name sync
+GET {{baseUrl}}/api/v1/packs
 Authorization: Bearer {{token}}
 
-### List roles (Admin)
-GET {{baseUrl}}/api/v1/users/roles
+### Sync: changes since the previous answer's nextSince
+GET {{baseUrl}}/api/v1/packs?since={{sync.response.body.$.data.nextSince}}
 Authorization: Bearer {{token}}
 
-### Create product (Admin)
-# @name createProduct
-POST {{baseUrl}}/api/v1/products
+### Back up a new pack (ids are UUIDv7 generated on the phone)
+@packId = 01938f2e-7c00-7000-8000-000000000001
+POST {{baseUrl}}/api/v1/packs
 Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "name": "Keyboard",
-  "description": "Mechanical keyboard",
-  "price": 99.90
+  "id": "{{packId}}",
+  "name": "Kucing Burik",
+  "author": "IkanAsin",
+  "isAnimated": false,
+  "stickers": [
+    {
+      "id": "01938f2e-7c00-7000-8000-000000000002",
+      "emojis": ["😹"],
+      "keepBackground": false,
+      "sourceKind": "image",
+      "sourceFileId": "{{upload.response.body.$.data.file.id}}",
+      "effect": { "resolutionPx": 96, "jpegQuality": 10, "saturation": 1.5, "noise": 0.2, "keepTextSharp": true },
+      "layers": [{ "id": "01938f2e-7c00-7000-8000-000000000003", "type": "text", "text": "anjay", "fontId": "inter", "sizeSp": 32 }]
+    }
+  ]
 }
 
-@productId = {{createProduct.response.body.$.data.id}}
-
-### List products (Admin or User)
-GET {{baseUrl}}/api/v1/products
+### Get one pack
+GET {{baseUrl}}/api/v1/packs/{{packId}}
 Authorization: Bearer {{token}}
 
-### Get product
-GET {{baseUrl}}/api/v1/products/{{productId}}
-Authorization: Bearer {{token}}
-
-### Update product (Admin)
-PUT {{baseUrl}}/api/v1/products/{{productId}}
+### Update: whole sticker list, with the version the phone last saw
+PUT {{baseUrl}}/api/v1/packs/{{packId}}
 Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "name": "Keyboard Pro",
-  "description": "Mechanical keyboard, hot-swappable",
-  "price": 129.90
+  "baseVersion": 1,
+  "name": "Kucing Burik 2",
+  "author": "IkanAsin",
+  "isAnimated": false,
+  "stickers": []
 }
 
-### Delete product (Admin)
-DELETE {{baseUrl}}/api/v1/products/{{productId}}
+### Delete (soft)
+DELETE {{baseUrl}}/api/v1/packs/{{packId}}
+Authorization: Bearer {{token}}
+
+### Files 1: register a file and get a presigned PUT URL
+# @name upload
+POST {{baseUrl}}/api/v1/files/upload-url
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "kind": "source",
+  "sizeBytes": 123456,
+  "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+}
+
+### Files 2: after PUTting the bytes to uploadUrl, confirm
+POST {{baseUrl}}/api/v1/files/{{upload.response.body.$.data.file.id}}/confirm
+Authorization: Bearer {{token}}
+
+### Files 3: download URL (restore)
+GET {{baseUrl}}/api/v1/files/{{upload.response.body.$.data.file.id}}/download-url
+Authorization: Bearer {{token}}
+
+### Delete my account and all backed up data (cannot be undone)
+DELETE {{baseUrl}}/api/v1/users/me
 Authorization: Bearer {{token}}

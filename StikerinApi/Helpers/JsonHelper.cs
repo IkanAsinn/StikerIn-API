@@ -14,4 +14,15 @@ public static class JsonHelper
     {
         return JsonSerializer.Serialize(value, DefaultOptions);
     }
+
+    /// <summary>
+    /// Turns a stored JSON document (a jsonb column read as text) back into a JsonElement,
+    /// so it is written to the response as JSON rather than as a string.
+    /// </summary>
+    public static JsonElement ParseElement(string json)
+    {
+        using JsonDocument document = JsonDocument.Parse(json);
+
+        return document.RootElement.Clone();
+    }
 }

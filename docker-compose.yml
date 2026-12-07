@@ -3,6 +3,8 @@
 #
 # postgres          -> localhost:5432 (runs Data/Scripts/*.sql on first start only)
 # aspire-dashboard  -> OTLP receiver on localhost:4317, UI on http://localhost:18888
+#
+# SeaweedFS (S3 file storage) is deliberately not here: it runs as its own container.
 
 services:
   postgres:

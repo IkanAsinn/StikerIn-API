@@ -14,13 +14,13 @@ The full rules for this repository are in AGENTS.md and imported below. They are
    - **Database parameter names** are written inline as `p_` + the snake_case column name, e.g. `parameters.Add("p_utc_created_date", ...)`. Never drop the `p_` prefix in SQL functions. Without it, `WHERE id = id` matches every row.
    - **Routes** are written inline, in controller attributes (`[Route("api/v1/products")]`) and in `Program.cs` mappings (`"/health"`).
    - **Log message templates** may be written inline, e.g. `_logger.LogInformation("Order {OrderId} shipped", order.Id)`. Use named placeholders and never `$"..."`.
-5. **Database**: Dapper with `CommandType.StoredProcedure`, `DynamicParameters` with an explicit `DbType`, SP names from `StoredProcedures.cs`. Application data never goes through EF Core.
-6. **Identity**: all user, role, login and JWT logic lives in `IdentityService`. Only it may touch `UserManager`, `RoleManager` or `SignInManager`.
-7. **Authorization**: RBAC only, `[Authorize(Roles = Roles.X)]`. No permission or claims policies.
+5. **Database**: Dapper with `CommandType.StoredProcedure`, `DynamicParameters` with an explicit `DbType`, SP names from `StoredProcedures.cs`. No EF Core.
+6. **Auth**: Authentik issues the tokens; the API only validates them. Never add login, password or token-issuing code. User logic lives in `UserService`, and `User.GetUserId()` is the local `users.id`, not the `sub` claim.
+7. **Authorization**: RBAC only, `[Authorize(Roles = Roles.X)]`, with roles from the token's `roles` claim. No permission or claims policies.
 8. **Configuration**: `IOptions<T>` only. Never use `IConfiguration` directly. **No secrets in `appsettings*.json`**: use user secrets in Development and environment variables elsewhere.
 9. **DI**: everything is registered in `Program.cs`, in its *Repositories* and *Services* sections. No `AddXyz()` extension methods.
 10. **Models**: requests are `Payloads`, outputs are `Responses` wrapped in `ApiResponse<T>`, database models are `Entities`, and configuration classes are `Options`.
-    **Every entity and table has the audit fields** `CreatedById`, `UtcCreatedDate`, `UpdatedById` and `UtcUpdatedDate` (`created_by_id`, `utc_created_date`, `updated_by_id`, `utc_updated_date`). Never use `CreatedAt`/`UpdatedAt`. The controller passes `User.GetUserId()` to the service, and seeding uses `AuditConstants.SystemUserId`.
+    **Every entity and table has the audit fields** `CreatedById`, `UtcCreatedDate`, `UpdatedById` and `UtcUpdatedDate` (`created_by_id`, `utc_created_date`, `updated_by_id`, `utc_updated_date`). Never use `CreatedAt`/`UpdatedAt`. The controller passes `User.GetUserId()` to the service, and background jobs use `AuditConstants.SystemUserId`.
     **Every uuid is UUIDv7**: `Guid.CreateVersion7()` in C# (`Guid.NewGuid()` is banned) and `DEFAULT uuidv7()` on uuid keys in SQL (PostgreSQL 18+).
 11. **Mappers**: hand-written static classes, with no mapping libraries and no logic.
 12. **Interfaces** go in `Interfaces/Services` or `Interfaces/Repositories`, with the `I` prefix.
