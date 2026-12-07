@@ -1,0 +1,31 @@
+# Local development dependencies.
+#   docker compose up -d
+#
+# postgres          -> localhost:5432 (runs Data/Scripts/*.sql on first start only)
+# aspire-dashboard  -> OTLP receiver on localhost:4317, UI on http://localhost:18888
+
+services:
+  postgres:
+    # PostgreSQL 18+ is required for the built-in uuidv7() function.
+    image: postgres:18
+    environment:
+      POSTGRES_DB: stikerin
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      # postgres:18+ images keep data under /var/lib/postgresql/<version>/docker, so mount the parent folder.
+      - postgres-data:/var/lib/postgresql
+      - ./StikerinApi/Data/Scripts:/docker-entrypoint-initdb.d:ro
+
+  aspire-dashboard:
+    image: mcr.microsoft.com/dotnet/aspire-dashboard:latest
+    environment:
+      DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true"
+    ports:
+      - "18888:18888"
+      - "4317:18889"
+
+volumes:
+  postgres-data:

@@ -1,0 +1,22 @@
+## .NET
+bin/
+obj/
+*.user
+*.suo
+*.rsuser
+.vs/
+.vscode/
+.idea/
+*.swp
+TestResults/
+publish/
+artifacts/
+
+## Secrets / local overrides
+appsettings.*.local.json
+*.env
+.env
+
+## OS
+.DS_Store
+Thumbs.db

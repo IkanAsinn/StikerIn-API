@@ -1,0 +1,13 @@
+# Keep the build context to source only. bin/ and obj/ carry absolute Windows
+# paths from local builds; copying them into the image makes `dotnet restore`
+# fail on Linux.
+.git
+.github
+**/bin
+**/obj
+.vs
+.vscode
+.idea
+*.user
+*.suo
+docker-compose.yml
