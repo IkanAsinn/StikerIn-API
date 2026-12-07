@@ -33,11 +33,12 @@ public class S3FileStorageService : IFileStorageService
         _logger = logger;
     }
 
-    public async Task<string> GetUploadUrlAsync(string objectKey, DateTime utcExpiryDate)
+    public async Task<string> GetUploadUrlAsync(string objectKey, long sizeBytes, DateTime utcExpiryDate)
     {
         using MethodLogScope methodLog = _logger.BeginMethodLog();
+        methodLog.LogParameter(nameof(sizeBytes), sizeBytes);
 
-        string url = await CreatePresignedUrlAsync(objectKey, HttpVerb.PUT, utcExpiryDate);
+        string url = await CreatePresignedUrlAsync(objectKey, HttpVerb.PUT, utcExpiryDate, sizeBytes);
 
         methodLog.LogSuccess();
 
@@ -48,7 +49,7 @@ public class S3FileStorageService : IFileStorageService
     {
         using MethodLogScope methodLog = _logger.BeginMethodLog();
 
-        string url = await CreatePresignedUrlAsync(objectKey, HttpVerb.GET, utcExpiryDate);
+        string url = await CreatePresignedUrlAsync(objectKey, HttpVerb.GET, utcExpiryDate, null);
 
         methodLog.LogSuccess();
 
@@ -84,6 +85,23 @@ public class S3FileStorageService : IFileStorageService
 
             return null;
         }
+    }
+
+    public async Task CopyObjectAsync(string sourceObjectKey, string destinationObjectKey, CancellationToken cancellationToken)
+    {
+        using MethodLogScope methodLog = _logger.BeginMethodLog();
+
+        CopyObjectRequest request = new CopyObjectRequest
+        {
+            SourceBucket = _storageOptions.BucketName,
+            SourceKey = sourceObjectKey,
+            DestinationBucket = _storageOptions.BucketName,
+            DestinationKey = destinationObjectKey
+        };
+
+        await _internalClient.CopyObjectAsync(request, cancellationToken);
+
+        methodLog.LogSuccess();
     }
 
     public async Task DeleteObjectAsync(string objectKey, CancellationToken cancellationToken)
@@ -138,7 +156,11 @@ public class S3FileStorageService : IFileStorageService
         return deletedCount;
     }
 
-    private async Task<string> CreatePresignedUrlAsync(string objectKey, HttpVerb verb, DateTime utcExpiryDate)
+    /// <summary>
+    /// With contentLength set, the Content-Length header is part of the signature, so the URL only accepts
+    /// a body of exactly that size.
+    /// </summary>
+    private async Task<string> CreatePresignedUrlAsync(string objectKey, HttpVerb verb, DateTime utcExpiryDate, long? contentLength)
     {
         Uri publicServiceUri = new Uri(_publicClient.Config.ServiceURL);
 
@@ -153,6 +175,11 @@ public class S3FileStorageService : IFileStorageService
             Expires = utcExpiryDate,
             Protocol = protocol
         };
+
+        if (contentLength is not null)
+        {
+            request.Headers.ContentLength = contentLength.Value;
+        }
 
         return await _publicClient.GetPreSignedURLAsync(request);
     }

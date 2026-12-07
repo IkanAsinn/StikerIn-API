@@ -24,11 +24,12 @@ public class PacksController : BaseController
     }
 
     /// <summary>
-    /// Packs changed since the given server time (the nextSince of the previous sync). Without since,
-    /// every live pack is returned, for a first sync or a restore.
+    /// Packs changed since the given cursor (the nextSince of the previous sync), deleted ones included.
+    /// Without since, or with a cursor the server does not know, every live pack is returned, for a first
+    /// sync or a restore.
     /// </summary>
     [HttpGet]
-    public async Task<IActionResult> GetChanges([FromQuery] DateTimeOffset? since, CancellationToken cancellationToken)
+    public async Task<IActionResult> GetChanges([FromQuery] string? since, CancellationToken cancellationToken)
     {
         try
         {

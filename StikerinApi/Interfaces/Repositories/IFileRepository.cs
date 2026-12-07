@@ -20,14 +20,12 @@ public interface IFileRepository
     Task<StoredFile?> UpdatePendingAsync(StoredFile file, CancellationToken cancellationToken);
 
     /// <summary>
-    /// In one transaction: moves the pending file to file.Status and adds its size to the user's used bytes.
-    /// Nothing is saved, and null is returned, when the file is not pending or the quota has no room.
+    /// In one transaction: confirms the pending file, points it at file.ObjectKey and adds file.SizeBytes to
+    /// the user's used bytes. Nothing is saved, and null is returned, when the file is not pending, its
+    /// declared size is not file.SizeBytes any more, or the quota has no room.
     /// </summary>
-    Task<StoredFile?> UpdateStatusAndAddUsedBytesAsync(StoredFile file, CancellationToken cancellationToken);
+    Task<StoredFile?> ConfirmAndAddUsedBytesAsync(StoredFile file, CancellationToken cancellationToken);
 
-    /// <summary>
-    /// The ids, out of ids, of this user's files that have the given status.
-    /// </summary>
     /// <summary>
     /// Marks the file as used again, which restarts its cleanup grace period. Null when it does not exist.
     /// </summary>
@@ -40,10 +38,19 @@ public interface IFileRepository
     Task<IReadOnlyList<StoredFile>> GetCleanupCandidatesAsync(DateTime utcPendingBefore, DateTime utcUnreferencedBefore, int limit, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Deletes the file row if it still matches the cleanup rules, and gives a confirmed file's bytes back
-    /// to the quota, in one statement. Null when it no longer matches. The object is not touched.
+    /// Deletes the file row if it still matches the cleanup rules, gives a confirmed file's bytes back to the
+    /// quota and queues the delete of its object, in one transaction. Null when it no longer matches.
     /// </summary>
     Task<StoredFile?> DeleteUnusedAsync(StoredFile file, DateTime utcPendingBefore, DateTime utcUnreferencedBefore, CancellationToken cancellationToken);
 
-    Task<IReadOnlyList<Guid>> GetIdsByStatusAsync(Guid userId, IReadOnlyCollection<Guid> ids, string status, CancellationToken cancellationToken);
+    /// <summary>
+    /// The confirmed files of this user out of ids.
+    /// </summary>
+    Task<IReadOnlyList<StoredFile>> GetConfirmedByIdsAsync(Guid userId, IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Bytes of the user's pending files touched since utcSince (their upload URL may still be in use), apart
+    /// from the file with excludedSha256.
+    /// </summary>
+    Task<long> GetReservedBytesAsync(Guid userId, DateTime utcSince, string excludedSha256, CancellationToken cancellationToken);
 }

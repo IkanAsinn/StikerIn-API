@@ -24,6 +24,7 @@ public static class ErrorMessages
         public const string NotUploaded = "File with id '{0}' has not been uploaded yet. PUT the bytes to the upload URL first.";
         public const string SizeMismatch = "File with id '{0}' was uploaded with {1} bytes but {2} were declared. Ask for a new upload URL and upload it again.";
         public const string QuotaExceeded = "Not enough backup space: {0} bytes needed, {1} bytes left.";
+        public const string UploadChanged = "File with id '{0}' changed while it was being confirmed. Confirm it again.";
     }
 
     public static class Packs

@@ -20,6 +20,7 @@ public class UserService : IUserService
     private readonly IUserRepository _userRepository;
     private readonly IFileStorageService _fileStorageService;
     private readonly QuotaOptions _quotaOptions;
+    private readonly StorageOptions _storageOptions;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<UserService> _logger;
 
@@ -27,12 +28,14 @@ public class UserService : IUserService
         IUserRepository userRepository,
         IFileStorageService fileStorageService,
         IOptions<QuotaOptions> quotaOptions,
+        IOptions<StorageOptions> storageOptions,
         TimeProvider timeProvider,
         ILogger<UserService> logger)
     {
         _userRepository = userRepository;
         _fileStorageService = fileStorageService;
         _quotaOptions = quotaOptions.Value;
+        _storageOptions = storageOptions.Value;
         _timeProvider = timeProvider;
         _logger = logger;
     }
@@ -74,28 +77,40 @@ public class UserService : IUserService
         using MethodLogScope methodLog = _logger.BeginMethodLog();
         methodLog.LogParameter(nameof(currentUserId), currentUserId);
 
-        // Rows first (packs, stickers and files go with the user through ON DELETE CASCADE), so nothing
-        // can point to an object that is already gone.
-        int deletedUsers = await _userRepository.DeleteAsync(currentUserId, cancellationToken);
+        List<string> objectKeyPrefixes = new List<string>
+        {
+            string.Format(StorageConstants.UserObjectKeyPrefixFormat, currentUserId),
+            string.Format(StorageConstants.UserUploadKeyPrefixFormat, currentUserId)
+        };
+
+        // Upload URLs handed out before the delete keep working until they expire, so the prefixes are
+        // swept again after that, with the URL lifetime again as margin. The sweep is queued in the same
+        // transaction that deletes the rows (packs, stickers and files go with the user through ON DELETE
+        // CASCADE), so it cannot be lost.
+        DateTime utcNow = _timeProvider.GetUtcNow().UtcDateTime;
+        DateTime utcSweepDate = utcNow.AddMinutes(2 * _storageOptions.PresignedUrlExpiryMinutes);
+
+        int deletedUsers = await _userRepository.DeleteAsync(currentUserId, objectKeyPrefixes, utcSweepDate, utcNow, cancellationToken);
 
         if (deletedUsers == 0)
         {
             throw new NotFoundException(string.Format(ErrorMessages.Users.NotFound, currentUserId));
         }
 
-        // Then every object under the user's prefix, pending uploads included. The account is already gone
-        // at this point, so a storage failure must not turn into an error for the phone: it is logged, and
-        // the leftover objects have no rows pointing to them.
-        string objectKeyPrefix = string.Format(StorageConstants.UserObjectKeyPrefixFormat, currentUserId);
-
-        try
+        // Delete the objects right away too. The account is already gone, so neither the phone hanging up
+        // (hence no cancellation token) nor a storage failure may stop this or turn into an error for the
+        // phone: whatever is left is removed by the queued sweep.
+        foreach (string objectKeyPrefix in objectKeyPrefixes)
         {
-            int deletedObjects = await _fileStorageService.DeleteObjectsByPrefixAsync(objectKeyPrefix, cancellationToken);
-            methodLog.LogParameter(nameof(deletedObjects), deletedObjects);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            _logger.LogError(exception, "Objects of deleted user {UserId} could not all be removed from storage", currentUserId);
+            try
+            {
+                int deletedObjects = await _fileStorageService.DeleteObjectsByPrefixAsync(objectKeyPrefix, CancellationToken.None);
+                methodLog.LogParameter(nameof(deletedObjects), deletedObjects);
+            }
+            catch (Exception exception)
+            {
+                _logger.LogWarning(exception, "Objects of deleted user {UserId} could not all be removed yet; the queued sweep retries", currentUserId);
+            }
         }
 
         _logger.LogInformation("User {UserId} deleted their account", currentUserId);

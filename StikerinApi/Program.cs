@@ -15,6 +15,7 @@ using StikerinApi.Repositories;
 using StikerinApi.Services;
 using StikerinApi.Workers;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
@@ -59,12 +60,6 @@ builder.Services
 builder.Services
     .AddOptions<QuotaOptions>()
     .BindConfiguration(ConfigurationSections.Quota)
-    .ValidateDataAnnotations()
-    .ValidateOnStart();
-
-builder.Services
-    .AddOptions<SyncOptions>()
-    .BindConfiguration(ConfigurationSections.Sync)
     .ValidateDataAnnotations()
     .ValidateOnStart();
 
@@ -314,6 +309,17 @@ builder.Services
 builder.Services.AddHealthChecks();
 builder.Services.AddSingleton(TimeProvider.System);
 
+// The API runs behind one reverse proxy (Traefik in Dokploy), which appends the client address to
+// X-Forwarded-For. Only that last entry is used (ForwardLimit 1), so a client cannot fake its address,
+// e.g. to get its own rate limit bucket. The proxy's address is not fixed, so no proxy list is kept.
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.ForwardLimit = 1;
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Clear();
+});
+
 // ---------------------------------------------------------------------------
 // OpenAPI + Swagger UI (Development only)
 // ---------------------------------------------------------------------------
@@ -362,6 +368,7 @@ if (builder.Environment.IsDevelopment())
 builder.Services.AddScoped<IUserRepository, UserRepository>();
 builder.Services.AddScoped<IPackRepository, PackRepository>();
 builder.Services.AddScoped<IFileRepository, FileRepository>();
+builder.Services.AddScoped<IStorageDeletionRepository, StorageDeletionRepository>();
 
 // ---------------------------------------------------------------------------
 // Services
@@ -384,6 +391,9 @@ builder.Services.AddHostedService<FileCleanupWorker>();
 // ---------------------------------------------------------------------------
 
 WebApplication app = builder.Build();
+
+// First, so everything after it sees the client's address instead of the proxy's.
+app.UseForwardedHeaders();
 
 app.UseMiddleware<CorrelationIdMiddleware>();
 app.UseMiddleware<ExceptionHandlingMiddleware>();

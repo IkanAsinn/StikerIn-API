@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Text.Json;
 using StikerinApi.Extensions;
+using StikerinApi.Helpers;
 using StikerinApi.Interfaces.Repositories;
 using StikerinApi.Interfaces.Services;
 using StikerinApi.Logging;
@@ -7,16 +9,18 @@ using StikerinApi.Mappers;
 using StikerinApi.Models.Constants;
 using StikerinApi.Models.Entities;
 using StikerinApi.Models.Exceptions;
-using StikerinApi.Models.Options;
 using StikerinApi.Models.Payloads.Packs;
 using StikerinApi.Models.Responses.Packs;
-using Microsoft.Extensions.Options;
 
 namespace StikerinApi.Services;
 
 /// <summary>
 /// Pack backup and sync rules: payload checks WhatsApp needs, optimistic concurrency on the pack version,
 /// soft delete and the sync cursor.
+///
+/// The sync cursor is the user's change number (Pack.ChangeSeq) as a string. The user's changes commit in
+/// the order of their numbers, so a cursor never skips a change. A cursor that is not a number (e.g. one
+/// from an older API version) starts the sync over from scratch.
 /// </summary>
 public class PackService : IPackService
 {
@@ -24,52 +28,50 @@ public class PackService : IPackService
 
     private readonly IPackRepository _packRepository;
     private readonly IFileRepository _fileRepository;
-    private readonly SyncOptions _syncOptions;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<PackService> _logger;
 
     public PackService(
         IPackRepository packRepository,
         IFileRepository fileRepository,
-        IOptions<SyncOptions> syncOptions,
         TimeProvider timeProvider,
         ILogger<PackService> logger)
     {
         _packRepository = packRepository;
         _fileRepository = fileRepository;
-        _syncOptions = syncOptions.Value;
         _timeProvider = timeProvider;
         _logger = logger;
     }
 
-    public async Task<PackChangesResponse> GetChangesAsync(DateTimeOffset? since, Guid currentUserId, CancellationToken cancellationToken)
+    public async Task<PackChangesResponse> GetChangesAsync(string? since, Guid currentUserId, CancellationToken cancellationToken)
     {
         using MethodLogScope methodLog = _logger.BeginMethodLog();
         methodLog.LogParameter(nameof(currentUserId), currentUserId);
 
-        // Taken before reading, and moved back by the overlap, so a change saved while we read is sent again
-        // next time instead of being skipped.
-        DateTime nextSince = _timeProvider.GetUtcNow().UtcDateTime.AddSeconds(-_syncOptions.CursorOverlapSeconds);
-        DateTime? utcSince = since?.UtcDateTime;
+        long? sinceChangeSeq = ParseCursor(since);
+        bool isFullSync = sinceChangeSeq is null;
+        methodLog.LogParameter(nameof(isFullSync), isFullSync);
 
-        IReadOnlyList<Pack> packs = await _packRepository.GetChangedSinceAsync(currentUserId, utcSince, cancellationToken);
-        IReadOnlyList<Sticker> stickers = await _packRepository.GetStickersChangedSinceAsync(currentUserId, utcSince, cancellationToken);
+        (IReadOnlyList<Pack> packs, IReadOnlyList<Sticker> stickers) = await _packRepository.GetChangesAsync(currentUserId, sinceChangeSeq, cancellationToken);
 
         ILookup<Guid, Sticker> stickersByPackId = stickers.ToLookup(sticker => sticker.PackId);
         List<PackResponse> packResponses = new List<PackResponse>();
+        long nextChangeSeq = sinceChangeSeq ?? 0;
 
         foreach (Pack pack in packs)
         {
             packResponses.Add(PackMapper.ToResponse(pack, stickersByPackId[pack.Id]));
+            nextChangeSeq = Math.Max(nextChangeSeq, pack.ChangeSeq);
         }
 
         PackChangesResponse response = new PackChangesResponse
         {
             Packs = packResponses,
-            NextSince = nextSince
+            NextSince = nextChangeSeq.ToString(CultureInfo.InvariantCulture)
         };
 
         methodLog.LogCount(nameof(packs), packs);
+        methodLog.LogParameter(nameof(nextChangeSeq), nextChangeSeq);
         methodLog.LogSuccess();
 
         return response;
@@ -111,12 +113,15 @@ public class PackService : IPackService
 
         List<Sticker> stickers = BuildStickers(pack.Id, pack.IsAnimated, payload.Stickers);
 
-        await EnsureFilesAreConfirmedAsync(pack, stickers, currentUserId, cancellationToken);
+        HashSet<Guid> fileIds = await EnsureFilesAreUsableAsync(pack, stickers, currentUserId, cancellationToken);
 
-        Pack? createdPack = await _packRepository.CreateWithStickersAsync(pack, stickers, cancellationToken);
+        Pack? createdPack = await _packRepository.CreateWithStickersAsync(pack, stickers, fileIds, cancellationToken);
 
         if (createdPack is null)
         {
+            // A file may have been removed by the cleanup job after the check above.
+            await EnsureFilesAreUsableAsync(pack, stickers, currentUserId, cancellationToken);
+
             Pack? existingPack = await _packRepository.GetByIdAsync(pack.Id, currentUserId, cancellationToken);
 
             if (existingPack is not null)
@@ -154,12 +159,15 @@ public class PackService : IPackService
 
         List<Sticker> stickers = BuildStickers(pack.Id, pack.IsAnimated, payload.Stickers);
 
-        await EnsureFilesAreConfirmedAsync(pack, stickers, currentUserId, cancellationToken);
+        HashSet<Guid> fileIds = await EnsureFilesAreUsableAsync(pack, stickers, currentUserId, cancellationToken);
 
-        Pack? updatedPack = await _packRepository.UpdateWithStickersAsync(pack, baseVersion, stickers, cancellationToken);
+        Pack? updatedPack = await _packRepository.UpdateWithStickersAsync(pack, baseVersion, stickers, fileIds, cancellationToken);
 
         if (updatedPack is null)
         {
+            // A file may have been removed by the cleanup job after the check above.
+            await EnsureFilesAreUsableAsync(pack, stickers, currentUserId, cancellationToken);
+
             throw await GetUpdateRefusedExceptionAsync(id, baseVersion, currentUserId, cancellationToken);
         }
 
@@ -209,61 +217,73 @@ public class PackService : IPackService
     }
 
     /// <summary>
-    /// Every file the pack points to (tray, sources, masks and the files inside image layers) must be a
-    /// confirmed file of this user, so a restore can always download it.
+    /// Every file the pack points to (tray, sources, masks and the files inside layers) must be a confirmed
+    /// file of this user, so a restore can always download it, and fit the size limit of where it is used.
+    /// Returns the ids of those files.
     /// </summary>
-    private async Task EnsureFilesAreConfirmedAsync(Pack pack, IReadOnlyList<Sticker> stickers, Guid currentUserId, CancellationToken cancellationToken)
+    private async Task<HashSet<Guid>> EnsureFilesAreUsableAsync(Pack pack, IReadOnlyList<Sticker> stickers, Guid currentUserId, CancellationToken cancellationToken)
     {
-        HashSet<Guid> referencedFileIds = CollectFileIds(pack, stickers);
+        Dictionary<Guid, long> maxBytesByFileId = CollectFileLimits(pack, stickers);
+        HashSet<Guid> fileIds = new HashSet<Guid>(maxBytesByFileId.Keys);
 
-        if (referencedFileIds.Count == 0)
+        if (fileIds.Count == 0)
         {
-            return;
+            return fileIds;
         }
 
-        IReadOnlyList<Guid> confirmedFileIds = await _fileRepository.GetIdsByStatusAsync(
-            currentUserId,
-            referencedFileIds,
-            FileStatuses.Confirmed,
-            cancellationToken);
-
-        referencedFileIds.ExceptWith(confirmedFileIds);
-
-        if (referencedFileIds.Count == 0)
-        {
-            return;
-        }
+        IReadOnlyList<StoredFile> confirmedFiles = await _fileRepository.GetConfirmedByIdsAsync(currentUserId, fileIds, cancellationToken);
 
         List<string> errors = new List<string>();
+        HashSet<Guid> missingFileIds = new HashSet<Guid>(fileIds);
 
-        foreach (Guid missingFileId in referencedFileIds)
+        foreach (StoredFile confirmedFile in confirmedFiles)
+        {
+            missingFileIds.Remove(confirmedFile.Id);
+
+            long maxBytes = maxBytesByFileId[confirmedFile.Id];
+
+            if (confirmedFile.SizeBytes > maxBytes)
+            {
+                errors.Add(string.Format(ValidationMessages.Packs.FileTooLargeForUse, confirmedFile.Id, confirmedFile.SizeBytes, maxBytes));
+            }
+        }
+
+        foreach (Guid missingFileId in missingFileIds)
         {
             errors.Add(string.Format(ValidationMessages.Packs.FileNotAvailable, missingFileId));
         }
 
-        throw new BadRequestException(ErrorMessages.ValidationFailed, errors);
-    }
-
-    private static HashSet<Guid> CollectFileIds(Pack pack, IReadOnlyList<Sticker> stickers)
-    {
-        HashSet<Guid> fileIds = new HashSet<Guid>();
-
-        AddIfPresent(fileIds, pack.TrayFileId);
-
-        foreach (Sticker sticker in stickers)
+        if (errors.Count > 0)
         {
-            AddIfPresent(fileIds, sticker.SourceFileId);
-            AddIfPresent(fileIds, sticker.MaskFileId);
-            AddLayerFileIds(fileIds, sticker.Layers);
+            throw new BadRequestException(ErrorMessages.ValidationFailed, errors);
         }
 
         return fileIds;
     }
 
     /// <summary>
+    /// Every file id the pack uses, with the strictest size limit of the places it is used in.
+    /// </summary>
+    private static Dictionary<Guid, long> CollectFileLimits(Pack pack, IReadOnlyList<Sticker> stickers)
+    {
+        Dictionary<Guid, long> maxBytesByFileId = new Dictionary<Guid, long>();
+
+        AddFileLimit(maxBytesByFileId, pack.TrayFileId, FileKinds.Tray);
+
+        foreach (Sticker sticker in stickers)
+        {
+            AddFileLimit(maxBytesByFileId, sticker.SourceFileId, FileKinds.Source);
+            AddFileLimit(maxBytesByFileId, sticker.MaskFileId, FileKinds.Mask);
+            AddLayerFileLimits(maxBytesByFileId, sticker.Layers);
+        }
+
+        return maxBytesByFileId;
+    }
+
+    /// <summary>
     /// Reads fileId, maskFileId and fontFileId (UUID strings) of every layer object. Other layer content is not inspected.
     /// </summary>
-    private static void AddLayerFileIds(HashSet<Guid> fileIds, string layersJson)
+    private static void AddLayerFileLimits(Dictionary<Guid, long> maxBytesByFileId, string layersJson)
     {
         using JsonDocument layers = JsonDocument.Parse(layersJson);
 
@@ -274,25 +294,50 @@ public class PackService : IPackService
                 continue;
             }
 
-            foreach (string propertyName in LayerJsonProperties.FileIdProperties)
+            foreach (KeyValuePair<string, string> property in LayerJsonProperties.FileKindsByFileIdProperty)
             {
-                bool hasStringValue = layer.TryGetProperty(propertyName, out JsonElement fileIdElement)
+                bool hasStringValue = layer.TryGetProperty(property.Key, out JsonElement fileIdElement)
                     && fileIdElement.ValueKind == JsonValueKind.String;
 
                 if (hasStringValue && fileIdElement.TryGetGuid(out Guid fileId))
                 {
-                    fileIds.Add(fileId);
+                    AddFileLimit(maxBytesByFileId, fileId, property.Value);
                 }
             }
         }
     }
 
-    private static void AddIfPresent(HashSet<Guid> fileIds, Guid? fileId)
+    private static void AddFileLimit(Dictionary<Guid, long> maxBytesByFileId, Guid? fileId, string kind)
     {
-        if (fileId is not null)
+        if (fileId is null)
         {
-            fileIds.Add(fileId.Value);
+            return;
         }
+
+        // Every kind used here has a limit.
+        long maxBytes = FileKindHelper.GetMaxBytes(kind)!.Value;
+
+        if (maxBytesByFileId.TryGetValue(fileId.Value, out long existingMaxBytes))
+        {
+            maxBytes = Math.Min(maxBytes, existingMaxBytes);
+        }
+
+        maxBytesByFileId[fileId.Value] = maxBytes;
+    }
+
+    /// <summary>
+    /// The change number in a cursor, or null (start over) when there is no cursor or it is not one of ours.
+    /// </summary>
+    private static long? ParseCursor(string? since)
+    {
+        bool isChangeSeq = long.TryParse(since, NumberStyles.None, CultureInfo.InvariantCulture, out long changeSeq);
+
+        if (!isChangeSeq)
+        {
+            return null;
+        }
+
+        return changeSeq;
     }
 
     /// <summary>

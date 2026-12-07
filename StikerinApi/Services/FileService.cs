@@ -1,4 +1,5 @@
 using StikerinApi.Extensions;
+using StikerinApi.Helpers;
 using StikerinApi.Interfaces.Repositories;
 using StikerinApi.Interfaces.Services;
 using StikerinApi.Logging;
@@ -17,14 +18,19 @@ namespace StikerinApi.Services;
 /// File rules: allowed kinds and sizes, one row per content per user (sha256), quota checks, and the
 /// pending → confirmed step that verifies the uploaded object before it counts.
 ///
+/// The phone uploads to an upload key, through a URL that only accepts the declared size. Confirm copies
+/// the object to a new final key that no upload URL is ever signed for, so a confirmed file can never be
+/// overwritten, and charges the size checked in the bucket. Upload keys are queued for deletion once
+/// their URLs have expired. While its URL is valid, a pending upload counts against the quota.
+///
 /// The sha256 is declared by the phone and not recomputed here. It only decides whether the same user's
-/// earlier upload can be reused, so a wrong value can only hurt that user's own backup. The size, which
-/// the quota depends on, is checked against the object in the bucket.
+/// earlier upload can be reused, so a wrong value can only hurt that user's own backup.
 /// </summary>
 public class FileService : IFileService
 {
     private readonly IFileRepository _fileRepository;
     private readonly IUserRepository _userRepository;
+    private readonly IStorageDeletionRepository _storageDeletionRepository;
     private readonly IFileStorageService _fileStorageService;
     private readonly StorageOptions _storageOptions;
     private readonly TimeProvider _timeProvider;
@@ -33,6 +39,7 @@ public class FileService : IFileService
     public FileService(
         IFileRepository fileRepository,
         IUserRepository userRepository,
+        IStorageDeletionRepository storageDeletionRepository,
         IFileStorageService fileStorageService,
         IOptions<StorageOptions> storageOptions,
         TimeProvider timeProvider,
@@ -40,6 +47,7 @@ public class FileService : IFileService
     {
         _fileRepository = fileRepository;
         _userRepository = userRepository;
+        _storageDeletionRepository = storageDeletionRepository;
         _fileStorageService = fileStorageService;
         _storageOptions = storageOptions.Value;
         _timeProvider = timeProvider;
@@ -62,6 +70,9 @@ public class FileService : IFileService
 
         if (existingFile is not null && existingFile.Status == FileStatuses.Confirmed)
         {
+            // The stored bytes must fit the kind asked for too, whatever size the request declared.
+            ValidateKindAndSize(requestedFile.Kind, existingFile.SizeBytes);
+
             // The phone is about to use these bytes again: restart the cleanup grace period so the file
             // is not removed as unreferenced before the pack that uses it is saved.
             existingFile.UpdatedById = currentUserId;
@@ -75,9 +86,10 @@ public class FileService : IFileService
             return FileMapper.ToUploadResponse(touchedFile, true, null, null);
         }
 
-        await EnsureQuotaHasRoomAsync(currentUserId, requestedFile.SizeBytes, cancellationToken);
-
         DateTime utcNow = _timeProvider.GetUtcNow().UtcDateTime;
+
+        await EnsureQuotaHasRoomAsync(currentUserId, requestedFile.SizeBytes, requestedFile.Sha256, utcNow, cancellationToken);
+
         StoredFile pendingFile;
 
         if (existingFile is null)
@@ -99,7 +111,12 @@ public class FileService : IFileService
         }
 
         DateTime utcExpiryDate = utcNow.AddMinutes(_storageOptions.PresignedUrlExpiryMinutes);
-        string uploadUrl = await _fileStorageService.GetUploadUrlAsync(pendingFile.ObjectKey, utcExpiryDate);
+        string uploadObjectKey = GetUploadObjectKey(pendingFile);
+
+        // Whatever happens to the upload, its key is removed once this URL can no longer be used.
+        await QueueUploadKeyDeletionAsync(uploadObjectKey, utcExpiryDate, currentUserId, utcNow, cancellationToken);
+
+        string uploadUrl = await _fileStorageService.GetUploadUrlAsync(uploadObjectKey, pendingFile.SizeBytes, utcExpiryDate);
 
         methodLog.LogParameter(nameof(pendingFile.Id), pendingFile.Id);
         methodLog.LogSuccess();
@@ -122,7 +139,8 @@ public class FileService : IFileService
             return FileMapper.ToResponse(file);
         }
 
-        long? uploadedSizeBytes = await _fileStorageService.GetObjectSizeAsync(file.ObjectKey, cancellationToken);
+        string uploadObjectKey = GetUploadObjectKey(file);
+        long? uploadedSizeBytes = await _fileStorageService.GetObjectSizeAsync(uploadObjectKey, cancellationToken);
 
         if (uploadedSizeBytes is null)
         {
@@ -132,20 +150,43 @@ public class FileService : IFileService
         if (uploadedSizeBytes.Value != file.SizeBytes)
         {
             // The object does not match what was declared (and charged against the quota): drop it.
-            await _fileStorageService.DeleteObjectAsync(file.ObjectKey, cancellationToken);
+            await _fileStorageService.DeleteObjectAsync(uploadObjectKey, cancellationToken);
 
             throw new BadRequestException(string.Format(ErrorMessages.Files.SizeMismatch, id, uploadedSizeBytes.Value, file.SizeBytes));
         }
 
-        file.Status = FileStatuses.Confirmed;
+        // A new key per confirm: a confirm running in parallel never writes over the key that wins.
+        string confirmedObjectKey = string.Format(StorageConstants.ConfirmedObjectKeyFormat, currentUserId, file.Id, Guid.CreateVersion7());
+
+        await _fileStorageService.CopyObjectAsync(uploadObjectKey, confirmedObjectKey, cancellationToken);
+
+        long? copiedSizeBytes = await _fileStorageService.GetObjectSizeAsync(confirmedObjectKey, cancellationToken);
+
+        if (copiedSizeBytes != file.SizeBytes)
+        {
+            // Uploaded again between the check and the copy.
+            await _fileStorageService.DeleteObjectAsync(confirmedObjectKey, CancellationToken.None);
+
+            throw new ConflictException(string.Format(ErrorMessages.Files.UploadChanged, id));
+        }
+
+        file.ObjectKey = confirmedObjectKey;
         file.UpdatedById = currentUserId;
         file.UtcUpdatedDate = _timeProvider.GetUtcNow().UtcDateTime;
 
-        StoredFile? confirmedFile = await _fileRepository.UpdateStatusAndAddUsedBytesAsync(file, cancellationToken);
+        StoredFile? confirmedFile = await _fileRepository.ConfirmAndAddUsedBytesAsync(file, cancellationToken);
 
         if (confirmedFile is null)
         {
+            // Not ours to keep: another confirm won, or the file cannot be confirmed (see below).
+            await _fileStorageService.DeleteObjectAsync(confirmedObjectKey, CancellationToken.None);
+
             confirmedFile = await HandleConfirmRefusedAsync(file, currentUserId, cancellationToken);
+        }
+        else
+        {
+            // Queued for when the URL expires as well; removing it now just frees the space sooner.
+            await _fileStorageService.DeleteObjectAsync(uploadObjectKey, cancellationToken);
         }
 
         _logger.LogInformation("File {FileId} confirmed with {SizeBytes} bytes", confirmedFile.Id, confirmedFile.SizeBytes);
@@ -193,7 +234,7 @@ public class FileService : IFileService
 
         requestedFile.Id = fileId;
         requestedFile.UserId = currentUserId;
-        requestedFile.ObjectKey = string.Format(StorageConstants.ObjectKeyFormat, currentUserId, fileId);
+        requestedFile.ObjectKey = string.Format(StorageConstants.UploadObjectKeyFormat, currentUserId, fileId);
         requestedFile.Status = FileStatuses.Pending;
         requestedFile.CreatedById = currentUserId;
         requestedFile.UtcCreatedDate = utcNow;
@@ -230,8 +271,8 @@ public class FileService : IFileService
     }
 
     /// <summary>
-    /// The file was not pending any more (confirmed by a parallel request), or the quota had no room.
-    /// Returns the file in the first case and throws in the second.
+    /// The file was not pending any more (confirmed by a parallel request), its declared size changed
+    /// meanwhile, or the quota had no room. Returns the file in the first case and throws otherwise.
     /// </summary>
     private async Task<StoredFile> HandleConfirmRefusedAsync(StoredFile file, Guid currentUserId, CancellationToken cancellationToken)
     {
@@ -242,17 +283,28 @@ public class FileService : IFileService
             return currentFile;
         }
 
+        if (currentFile.SizeBytes != file.SizeBytes)
+        {
+            // Asked for again with another size while this confirm ran: confirm against the new size.
+            throw new ConflictException(string.Format(ErrorMessages.Files.UploadChanged, file.Id));
+        }
+
         // Do not keep bytes the user has no room for. The row stays pending and can be uploaded again later.
-        await _fileStorageService.DeleteObjectAsync(currentFile.ObjectKey, cancellationToken);
+        await _fileStorageService.DeleteObjectAsync(GetUploadObjectKey(currentFile), cancellationToken);
 
         long remainingBytes = await GetRemainingBytesAsync(currentUserId, cancellationToken);
 
         throw new QuotaExceededException(string.Format(ErrorMessages.Files.QuotaExceeded, currentFile.SizeBytes, remainingBytes));
     }
 
-    private async Task EnsureQuotaHasRoomAsync(Guid currentUserId, long sizeBytes, CancellationToken cancellationToken)
+    /// <summary>
+    /// The upload must fit next to the confirmed files and the other uploads whose URL may still be in use.
+    /// </summary>
+    private async Task EnsureQuotaHasRoomAsync(Guid currentUserId, long sizeBytes, string sha256, DateTime utcNow, CancellationToken cancellationToken)
     {
-        long remainingBytes = await GetRemainingBytesAsync(currentUserId, cancellationToken);
+        DateTime utcReservedSince = utcNow.AddMinutes(-_storageOptions.PresignedUrlExpiryMinutes);
+        long reservedBytes = await _fileRepository.GetReservedBytesAsync(currentUserId, utcReservedSince, sha256, cancellationToken);
+        long remainingBytes = Math.Max(0, await GetRemainingBytesAsync(currentUserId, cancellationToken) - reservedBytes);
 
         if (sizeBytes > remainingBytes)
         {
@@ -272,9 +324,32 @@ public class FileService : IFileService
         return Math.Max(0, user.QuotaBytes - user.UsedBytes);
     }
 
+    private static string GetUploadObjectKey(StoredFile file)
+    {
+        return string.Format(StorageConstants.UploadObjectKeyFormat, file.UserId, file.Id);
+    }
+
+    /// <summary>
+    /// Queues the delete of an upload key for after its URL expires, with the URL's lifetime again as margin
+    /// for clock differences between the API and the storage.
+    /// </summary>
+    private async Task QueueUploadKeyDeletionAsync(string uploadObjectKey, DateTime utcExpiryDate, Guid currentUserId, DateTime utcNow, CancellationToken cancellationToken)
+    {
+        StorageDeletion deletion = new StorageDeletion
+        {
+            ObjectKey = uploadObjectKey,
+            IsPrefix = false,
+            UtcDueDate = utcExpiryDate.AddMinutes(_storageOptions.PresignedUrlExpiryMinutes),
+            CreatedById = currentUserId,
+            UtcCreatedDate = utcNow
+        };
+
+        await _storageDeletionRepository.EnqueueAsync(deletion, cancellationToken);
+    }
+
     private static void ValidateKindAndSize(string kind, long sizeBytes)
     {
-        long? maxBytes = GetMaxBytes(kind);
+        long? maxBytes = FileKindHelper.GetMaxBytes(kind);
 
         if (maxBytes is null)
         {
@@ -286,28 +361,6 @@ public class FileService : IFileService
             string error = string.Format(ValidationMessages.Files.TooLarge, kind, maxBytes.Value);
 
             throw new BadRequestException(ErrorMessages.ValidationFailed, new List<string> { error });
-        }
-    }
-
-    /// <summary>
-    /// The size limit of a kind, or null for an unknown kind.
-    /// </summary>
-    private static long? GetMaxBytes(string kind)
-    {
-        switch (kind)
-        {
-            case FileKinds.Source:
-                return ValidationLimits.MaxSourceFileBytes;
-            case FileKinds.Mask:
-                return ValidationLimits.MaxMaskFileBytes;
-            case FileKinds.LayerImage:
-                return ValidationLimits.MaxLayerImageFileBytes;
-            case FileKinds.Font:
-                return ValidationLimits.MaxFontFileBytes;
-            case FileKinds.Tray:
-                return ValidationLimits.MaxTrayFileBytes;
-            default:
-                return null;
         }
     }
 }

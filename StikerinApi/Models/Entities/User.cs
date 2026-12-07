@@ -16,4 +16,9 @@ public class User : AuditableEntity
     public long QuotaBytes { get; set; }
 
     public long UsedBytes { get; set; }
+
+    /// <summary>
+    /// Last change number handed out for the user's packs (see Pack.ChangeSeq).
+    /// </summary>
+    public long ChangeSeq { get; set; }
 }

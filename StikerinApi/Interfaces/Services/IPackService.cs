@@ -13,7 +13,7 @@ public interface IPackService
     /// since null: every live pack (first sync or restore). since set: every pack changed after it,
     /// deleted packs included as tombstones.
     /// </summary>
-    Task<PackChangesResponse> GetChangesAsync(DateTimeOffset? since, Guid currentUserId, CancellationToken cancellationToken);
+    Task<PackChangesResponse> GetChangesAsync(string? since, Guid currentUserId, CancellationToken cancellationToken);
 
     Task<PackResponse> GetByIdAsync(Guid id, Guid currentUserId, CancellationToken cancellationToken);
 

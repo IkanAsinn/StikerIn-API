@@ -73,13 +73,20 @@ public class UserRepository : IUserRepository
         return user;
     }
 
-    public async Task<int> DeleteAsync(Guid id, CancellationToken cancellationToken)
+    public async Task<int> DeleteAsync(Guid id, IReadOnlyList<string> objectKeyPrefixes, DateTime utcDueDate, DateTime utcNow, CancellationToken cancellationToken)
     {
         using MethodLogScope methodLog = _logger.BeginMethodLog();
         methodLog.LogParameter(nameof(id), id);
+        methodLog.LogCount(nameof(objectKeyPrefixes), objectKeyPrefixes);
 
         DynamicParameters parameters = new DynamicParameters();
         parameters.Add("p_id", id, DbType.Guid);
+        // DbType has no array types; Npgsql maps string[] given as DbType.Object to text[].
+        parameters.Add("p_object_key_prefixes", objectKeyPrefixes.ToArray(), DbType.Object);
+        parameters.Add("p_utc_due_date", utcDueDate, DbType.DateTimeOffset);
+        // The user deletes their own account, so they are the creator of the queued deletes.
+        parameters.Add("p_created_by_id", id, DbType.Guid);
+        parameters.Add("p_utc_created_date", utcNow, DbType.DateTimeOffset);
 
         await using NpgsqlConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
 

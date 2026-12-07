@@ -3,9 +3,21 @@ namespace StikerinApi.Models.Constants;
 public static class StorageConstants
 {
     /// <summary>
-    /// Object key in the bucket: {0} = user id, {1} = file id. No file names, so nothing personal ends up in keys.
+    /// Key a phone uploads a file to: {0} = user id, {1} = file id. Upload URLs are only ever signed for
+    /// these keys. No file names, so nothing personal ends up in keys.
     /// </summary>
-    public const string ObjectKeyFormat = "u/{0}/{1}";
+    public const string UploadObjectKeyFormat = "uploads/{0}/{1}";
+
+    /// <summary>
+    /// Key of a confirmed file, copied from its upload key on confirm: {0} = user id, {1} = file id,
+    /// {2} = a new UUIDv7 per confirm. No upload URL is ever signed for it, so its bytes never change.
+    /// </summary>
+    public const string ConfirmedObjectKeyFormat = "u/{0}/{1}/{2}";
+
+    /// <summary>
+    /// Prefix of every upload key of one user: {0} = user id.
+    /// </summary>
+    public const string UserUploadKeyPrefixFormat = "uploads/{0}/";
 
     /// <summary>
     /// Prefix of every object of one user: {0} = user id.

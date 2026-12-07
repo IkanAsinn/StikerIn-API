@@ -40,5 +40,6 @@ public static class ValidationMessages
         public const string SourceOptionsTooLarge = "Sticker {0}: sourceOptions must not exceed {1} characters of JSON.";
         public const string EffectTooLarge = "Sticker {0}: effect must not exceed {1} characters of JSON.";
         public const string FileNotAvailable = "File '{0}' does not exist or has not been confirmed yet.";
+        public const string FileTooLargeForUse = "File '{0}' has {1} bytes, more than the {2} bytes allowed where the pack uses it.";
     }
 }

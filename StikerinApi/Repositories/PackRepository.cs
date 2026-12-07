@@ -60,30 +60,47 @@ public class PackRepository : IPackRepository
         return pack;
     }
 
-    public async Task<IReadOnlyList<Pack>> GetChangedSinceAsync(Guid userId, DateTime? since, CancellationToken cancellationToken)
+    public async Task<(IReadOnlyList<Pack> Packs, IReadOnlyList<Sticker> Stickers)> GetChangesAsync(Guid userId, long? sinceChangeSeq, CancellationToken cancellationToken)
     {
         using MethodLogScope methodLog = _logger.BeginMethodLog();
         methodLog.LogParameter(nameof(userId), userId);
 
         DynamicParameters parameters = new DynamicParameters();
         parameters.Add("p_user_id", userId, DbType.Guid);
-        parameters.Add("p_since", since, DbType.DateTimeOffset);
+        parameters.Add("p_since_change_seq", sinceChangeSeq, DbType.Int64);
 
         await using NpgsqlConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
 
-        CommandDefinition command = new CommandDefinition(
-            commandText: StoredProcedures.Packs.GetChangedSince,
+        // One snapshot for both reads, so packs and their stickers always belong together.
+        await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+
+        CommandDefinition packsCommand = new CommandDefinition(
+            commandText: StoredProcedures.Packs.GetChanges,
             parameters: parameters,
+            transaction: transaction,
             commandType: CommandType.StoredProcedure,
             cancellationToken: cancellationToken);
 
-        IEnumerable<Pack> rows = await connection.QueryAsync<Pack>(command);
-        List<Pack> packs = rows.ToList();
+        IEnumerable<Pack> packRows = await connection.QueryAsync<Pack>(packsCommand);
+        List<Pack> packs = packRows.ToList();
+
+        CommandDefinition stickersCommand = new CommandDefinition(
+            commandText: StoredProcedures.Stickers.GetChanges,
+            parameters: parameters,
+            transaction: transaction,
+            commandType: CommandType.StoredProcedure,
+            cancellationToken: cancellationToken);
+
+        IEnumerable<Sticker> stickerRows = await connection.QueryAsync<Sticker>(stickersCommand);
+        List<Sticker> stickers = stickerRows.ToList();
+
+        await transaction.CommitAsync(cancellationToken);
 
         methodLog.LogCount(nameof(packs), packs);
+        methodLog.LogCount(nameof(stickers), stickers);
         methodLog.LogSuccess();
 
-        return packs;
+        return (packs, stickers);
     }
 
     public async Task<IReadOnlyList<Sticker>> GetStickersByPackIdAsync(Guid packId, CancellationToken cancellationToken)
@@ -111,33 +128,7 @@ public class PackRepository : IPackRepository
         return stickers;
     }
 
-    public async Task<IReadOnlyList<Sticker>> GetStickersChangedSinceAsync(Guid userId, DateTime? since, CancellationToken cancellationToken)
-    {
-        using MethodLogScope methodLog = _logger.BeginMethodLog();
-        methodLog.LogParameter(nameof(userId), userId);
-
-        DynamicParameters parameters = new DynamicParameters();
-        parameters.Add("p_user_id", userId, DbType.Guid);
-        parameters.Add("p_since", since, DbType.DateTimeOffset);
-
-        await using NpgsqlConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
-
-        CommandDefinition command = new CommandDefinition(
-            commandText: StoredProcedures.Stickers.GetChangedSince,
-            parameters: parameters,
-            commandType: CommandType.StoredProcedure,
-            cancellationToken: cancellationToken);
-
-        IEnumerable<Sticker> rows = await connection.QueryAsync<Sticker>(command);
-        List<Sticker> stickers = rows.ToList();
-
-        methodLog.LogCount(nameof(stickers), stickers);
-        methodLog.LogSuccess();
-
-        return stickers;
-    }
-
-    public async Task<Pack?> CreateWithStickersAsync(Pack pack, IReadOnlyList<Sticker> stickers, CancellationToken cancellationToken)
+    public async Task<Pack?> CreateWithStickersAsync(Pack pack, IReadOnlyList<Sticker> stickers, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken)
     {
         using MethodLogScope methodLog = _logger.BeginMethodLog();
         methodLog.LogParameter(nameof(pack.Id), pack.Id);
@@ -155,6 +146,18 @@ public class PackRepository : IPackRepository
 
         await using NpgsqlConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        bool areFilesLocked = await TouchFilesAsync(connection, transaction, pack.UserId, fileIds, pack.CreatedById, pack.UtcCreatedDate, cancellationToken);
+
+        if (!areFilesLocked)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+
+            methodLog.LogParameter(nameof(areFilesLocked), areFilesLocked);
+            methodLog.LogSuccess();
+
+            return null;
+        }
 
         CommandDefinition command = new CommandDefinition(
             commandText: StoredProcedures.Packs.Create,
@@ -202,7 +205,7 @@ public class PackRepository : IPackRepository
         return createdPack;
     }
 
-    public async Task<Pack?> UpdateWithStickersAsync(Pack pack, int baseVersion, IReadOnlyList<Sticker> stickers, CancellationToken cancellationToken)
+    public async Task<Pack?> UpdateWithStickersAsync(Pack pack, int baseVersion, IReadOnlyList<Sticker> stickers, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken)
     {
         using MethodLogScope methodLog = _logger.BeginMethodLog();
         methodLog.LogParameter(nameof(pack.Id), pack.Id);
@@ -226,6 +229,18 @@ public class PackRepository : IPackRepository
 
         await using NpgsqlConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        bool areFilesLocked = await TouchFilesAsync(connection, transaction, pack.UserId, fileIds, updatedById, utcUpdatedDate, cancellationToken);
+
+        if (!areFilesLocked)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+
+            methodLog.LogParameter(nameof(areFilesLocked), areFilesLocked);
+            methodLog.LogSuccess();
+
+            return null;
+        }
 
         CommandDefinition command = new CommandDefinition(
             commandText: StoredProcedures.Packs.Update,
@@ -300,6 +315,43 @@ public class PackRepository : IPackRepository
         methodLog.LogSuccess();
 
         return deletedPack;
+    }
+
+    /// <summary>
+    /// Locks the files the pack points to and marks them as used now, so the cleanup job cannot delete them
+    /// before the save commits. Returns false when one of them is not a confirmed file of the user any more.
+    /// </summary>
+    private static async Task<bool> TouchFilesAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        Guid userId,
+        IReadOnlyCollection<Guid> fileIds,
+        Guid actingUserId,
+        DateTime utcActionDate,
+        CancellationToken cancellationToken)
+    {
+        if (fileIds.Count == 0)
+        {
+            return true;
+        }
+
+        DynamicParameters parameters = new DynamicParameters();
+        parameters.Add("p_user_id", userId, DbType.Guid);
+        // DbType has no array types; Npgsql maps Guid[] given as DbType.Object to uuid[].
+        parameters.Add("p_ids", fileIds.ToArray(), DbType.Object);
+        parameters.Add("p_updated_by_id", actingUserId, DbType.Guid);
+        parameters.Add("p_utc_updated_date", utcActionDate, DbType.DateTimeOffset);
+
+        CommandDefinition command = new CommandDefinition(
+            commandText: StoredProcedures.Files.TouchConfirmed,
+            parameters: parameters,
+            transaction: transaction,
+            commandType: CommandType.StoredProcedure,
+            cancellationToken: cancellationToken);
+
+        int touchedFileCount = await connection.ExecuteScalarAsync<int>(command);
+
+        return touchedFileCount == fileIds.Count;
     }
 
     /// <summary>

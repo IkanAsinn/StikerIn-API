@@ -140,24 +140,25 @@ public class FileRepository : IFileRepository
         return updatedFile;
     }
 
-    public async Task<StoredFile?> UpdateStatusAndAddUsedBytesAsync(StoredFile file, CancellationToken cancellationToken)
+    public async Task<StoredFile?> ConfirmAndAddUsedBytesAsync(StoredFile file, CancellationToken cancellationToken)
     {
         using MethodLogScope methodLog = _logger.BeginMethodLog();
         methodLog.LogParameter(nameof(file.Id), file.Id);
         methodLog.LogParameter(nameof(file.SizeBytes), file.SizeBytes);
 
-        await using NpgsqlConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
-        await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
-
         DynamicParameters statusParameters = new DynamicParameters();
         statusParameters.Add("p_id", file.Id, DbType.Guid);
         statusParameters.Add("p_user_id", file.UserId, DbType.Guid);
-        statusParameters.Add("p_status", file.Status, DbType.String);
+        statusParameters.Add("p_size_bytes", file.SizeBytes, DbType.Int64);
+        statusParameters.Add("p_object_key", file.ObjectKey, DbType.String);
         statusParameters.Add("p_updated_by_id", file.UpdatedById, DbType.Guid);
         statusParameters.Add("p_utc_updated_date", file.UtcUpdatedDate, DbType.DateTimeOffset);
 
+        await using NpgsqlConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+        await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+
         CommandDefinition statusCommand = new CommandDefinition(
-            commandText: StoredProcedures.Files.UpdateStatusFromPending,
+            commandText: StoredProcedures.Files.Confirm,
             parameters: statusParameters,
             transaction: transaction,
             commandType: CommandType.StoredProcedure,
@@ -169,8 +170,8 @@ public class FileRepository : IFileRepository
         {
             await transaction.RollbackAsync(cancellationToken);
 
-            bool wasPending = false;
-            methodLog.LogParameter(nameof(wasPending), wasPending);
+            bool isConfirmed = false;
+            methodLog.LogParameter(nameof(isConfirmed), isConfirmed);
             methodLog.LogSuccess();
 
             return null;
@@ -296,33 +297,58 @@ public class FileRepository : IFileRepository
         return deletedFile;
     }
 
-    public async Task<IReadOnlyList<Guid>> GetIdsByStatusAsync(Guid userId, IReadOnlyCollection<Guid> ids, string status, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<StoredFile>> GetConfirmedByIdsAsync(Guid userId, IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken)
     {
         using MethodLogScope methodLog = _logger.BeginMethodLog();
         methodLog.LogParameter(nameof(userId), userId);
         methodLog.LogCount(nameof(ids), ids);
-        methodLog.LogParameter(nameof(status), status);
 
         DynamicParameters parameters = new DynamicParameters();
         parameters.Add("p_user_id", userId, DbType.Guid);
         // DbType has no array types; Npgsql maps Guid[] given as DbType.Object to uuid[].
         parameters.Add("p_ids", ids.ToArray(), DbType.Object);
-        parameters.Add("p_status", status, DbType.String);
 
         await using NpgsqlConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
 
         CommandDefinition command = new CommandDefinition(
-            commandText: StoredProcedures.Files.GetIdsByStatus,
+            commandText: StoredProcedures.Files.GetConfirmedByIds,
             parameters: parameters,
             commandType: CommandType.StoredProcedure,
             cancellationToken: cancellationToken);
 
-        IEnumerable<Guid> rows = await connection.QueryAsync<Guid>(command);
-        List<Guid> foundIds = rows.ToList();
+        IEnumerable<StoredFile> rows = await connection.QueryAsync<StoredFile>(command);
+        List<StoredFile> files = rows.ToList();
 
-        methodLog.LogCount(nameof(foundIds), foundIds);
+        methodLog.LogCount(nameof(files), files);
         methodLog.LogSuccess();
 
-        return foundIds;
+        return files;
+    }
+
+    public async Task<long> GetReservedBytesAsync(Guid userId, DateTime utcSince, string excludedSha256, CancellationToken cancellationToken)
+    {
+        using MethodLogScope methodLog = _logger.BeginMethodLog();
+        methodLog.LogParameter(nameof(userId), userId);
+        methodLog.LogParameter(nameof(utcSince), utcSince);
+
+        DynamicParameters parameters = new DynamicParameters();
+        parameters.Add("p_user_id", userId, DbType.Guid);
+        parameters.Add("p_utc_since", utcSince, DbType.DateTimeOffset);
+        parameters.Add("p_exclude_sha256", excludedSha256, DbType.String);
+
+        await using NpgsqlConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+
+        CommandDefinition command = new CommandDefinition(
+            commandText: StoredProcedures.Files.GetReservedBytes,
+            parameters: parameters,
+            commandType: CommandType.StoredProcedure,
+            cancellationToken: cancellationToken);
+
+        long reservedBytes = await connection.ExecuteScalarAsync<long>(command);
+
+        methodLog.LogParameter(nameof(reservedBytes), reservedBytes);
+        methodLog.LogSuccess();
+
+        return reservedBytes;
     }
 }

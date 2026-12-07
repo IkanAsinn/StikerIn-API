@@ -19,10 +19,13 @@ public static class LayerJsonProperties
     /// </summary>
     public const string FontFileId = "fontFileId";
 
-    public static readonly IReadOnlyList<string> FileIdProperties = new List<string>
+    /// <summary>
+    /// The file id properties of a layer, with the file kind whose size limit applies to each.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, string> FileKindsByFileIdProperty = new Dictionary<string, string>
     {
-        FileId,
-        MaskFileId,
-        FontFileId
+        { FileId, FileKinds.LayerImage },
+        { MaskFileId, FileKinds.Mask },
+        { FontFileId, FileKinds.Font }
     };
 }

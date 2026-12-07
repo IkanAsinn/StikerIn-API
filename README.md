@@ -103,18 +103,27 @@ SeaweedFS runs as its own container with the S3 gateway on, e.g. `weed server -s
 
 1. `POST /api/v1/files/upload-url` with `kind`, `sizeBytes` and the `sha256` of the bytes.
    - `alreadyUploaded: true`: this user already has these bytes. Use `file.id`, skip to step 4.
-   - Otherwise PUT the raw bytes to `uploadUrl` before `utcUploadUrlExpiryDate` (15 minutes).
-2. `POST /api/v1/files/{id}/confirm`. The server checks the object's size in the bucket and only then
-   counts it in the quota. A size different from the declared one is rejected and the object deleted;
-   ask for a new upload URL with the right size.
-3. If the quota is full, step 1 or 2 answers **413**.
+   - Otherwise PUT the raw bytes to `uploadUrl` before `utcUploadUrlExpiryDate` (15 minutes). The
+     `Content-Length` header is part of the signature: the storage refuses a body of any other size.
+2. `POST /api/v1/files/{id}/confirm`. The server checks the object's size in the bucket, copies it to its
+   final key and only then counts it in the quota. A size different from the declared one is rejected
+   and the object deleted; ask for a new upload URL with the right size.
+3. If the quota is full, step 1 or 2 answers **413**. A pending upload counts against the quota while its
+   URL is valid, so many unconfirmed uploads cannot add up to more than the quota.
 4. Save the pack. Every file it points to (`trayFileId`, `sourceFileId`, `maskFileId`, and `fileId` /
    `maskFileId` inside image layers) must be a **confirmed** file of the same user, or the pack is refused.
 
 To restore, call `GET /api/v1/files/{id}/download-url` for each file and GET the returned URL.
 
-Limits per kind: `source` 50 MB, `layer_image` 20 MB, `font` 10 MB, `mask` 5 MB, `tray` 1 MB.
+Limits per kind: `source` 50 MB, `layer_image` 20 MB, `font` 10 MB, `mask` 5 MB, `tray` 1 MB. A file must
+also fit the limit of every place a pack uses it (a 2 MB file cannot be a tray), and reusing a file under
+another kind needs it to fit that kind.
 The `sha256` is not recomputed by the server: it only lets a user skip uploading their own bytes twice.
+
+**Object keys.** Phones upload to `uploads/<userId>/<fileId>`, the only keys an upload URL is ever signed
+for. Confirm copies the object to `u/<userId>/<fileId>/<uuidv7>`, a new key per confirm, so the bytes of a
+confirmed file can never change, even with an upload URL that is still valid. Upload keys are queued for
+deletion once their URL has expired (see "File cleanup").
 
 ## Database layout
 
@@ -136,7 +145,6 @@ on the user's first request, by `CurrentUserMiddleware`. All other tables refer 
 | `Auth`          | `AuthOptions`          | `Authority` (Authentik issuer), `Audience` (client id), `RequireHttpsMetadata` |
 | `Quota`         | `QuotaOptions`         | `DefaultQuotaBytes` for new users (default 200 MB)          |
 | `Storage`       | `StorageOptions`       | `ServiceUrl`, `PublicServiceUrl` (unset = `ServiceUrl`), `BucketName`, `AccessKey`, `SecretKey`, `Region`, `PresignedUrlExpiryMinutes` |
-| `Sync`          | `SyncOptions`          | `CursorOverlapSeconds`: how far `nextSince` is moved back (default 60) |
 | `Cleanup`       | `CleanupOptions`       | `Enabled`, `IntervalMinutes` (60), `PendingFileHours` (24), `UnreferencedFileHours` (24), `BatchSize` (500) |
 | `RateLimit`     | `RateLimitOptions`     | `PermitLimit` requests per `WindowSeconds` (300 per 60), per user |
 | `OpenTelemetry` | `OpenTelemetryOptions` | OTLP gRPC `Endpoint` (traces, metrics, logs)                |
@@ -224,6 +232,8 @@ OpenTelemetry__Endpoint=http://<otel-collector>:4317
 
 **Database**: PostgreSQL **18+** (for `uuidv7()`). Run the scripts in `StikerinApi/Data/Scripts` in order
 on the production database before the first deploy, and again whenever a new script is added.
+`010_upload_and_cleanup_hardening.sql` changes the sync cursor and the confirm step, so run it right before
+deploying the version that needs it; the previous version cannot sync against it.
 
 The image's `GIT_COMMIT` environment variable and the OpenTelemetry `service.version` attribute both hold
 the commit SHA, so traces and logs can be matched to a build.
@@ -259,8 +269,11 @@ the commit SHA, so traces and logs can be matched to a build.
   `sourceOptions` holds how the app reads the source, e.g. `{"fps":15,"crop":{"zoom":1,"offsetX":0,"offsetY":0}}`
   for a GIF or video.
 - **Sync**: call `GET /api/v1/packs` without `since` on a new phone, then always pass the `nextSince` of the
-  previous answer. Never use the phone's clock. Some packs may come back twice; skip those whose version
-  the phone already has. A pack with `utcDeletedDate` was deleted on another device.
+  previous answer. `nextSince` is an opaque string (a per-user change number): store it as it is and never
+  build one on the phone. Every pack save takes the user's next change number in its transaction, and a
+  user's saves commit in that order, so a cursor never skips a change. A pack and its stickers are read in
+  one snapshot. A cursor the server does not recognise (e.g. a time from an older version) returns every
+  live pack, like a first sync. A pack with `utcDeletedDate` was deleted on another device.
 - **Validation** follows WhatsApp: at most 30 stickers and 3 emojis per sticker, and a pack is either
   animated (gif/video stickers with `trimStartMs` < `trimEndMs`) or static (image stickers, no trim).
 - Every sticker needs a `sourceFileId`. All referenced files must be confirmed files of the same user
@@ -278,14 +291,22 @@ the commit SHA, so traces and logs can be matched to a build.
   and that was not touched for `Cleanup:UnreferencedFileHours`, is removed and its bytes go back to the quota.
 
 "Touched" is the row's last create or update. Asking for an upload URL for bytes the server already has
-touches the file, so a phone that is about to reuse it gets a fresh grace period. The row is deleted first,
-with the rules checked again inside the database, then the object; a failed object delete leaves an orphan
-object, never a row without an object. Set `Cleanup:Enabled=false` on all but one instance if you scale out.
+touches the file, so a phone that is about to reuse it gets a fresh grace period. A pack save locks and
+touches every file it points to inside its transaction, so the cleanup either waits for the save and keeps
+the file, or removes it first and the save answers **400** (file not available).
+
+Objects are never deleted directly with their row. Deleting a row queues its object in
+`public.storage_deletions` in the same transaction; each run then deletes the due objects: objects of
+removed files, upload keys whose URL has expired, and the objects of deleted accounts. A delete that fails
+stays queued (with `attempt_count`) and is retried on the next run, and one failure never stops the rest of
+the run. Set `Cleanup:Enabled=false` on all but one instance if you scale out.
 
 ### Account deletion
 
 `DELETE /api/v1/users/me` deletes the user row; packs, stickers and file rows go with it (`ON DELETE CASCADE`).
-Then every object under `u/<userId>/` is deleted from the bucket. Signing in again later creates a new, empty
+Then every object under `u/<userId>/` and `uploads/<userId>/` is deleted from the bucket, even if the phone
+hangs up. The same transaction that deletes the rows queues a second sweep of both prefixes for after every
+upload URL of the account has expired, so neither a storage failure nor a late upload leaves objects behind. Signing in again later creates a new, empty
 account. The Authentik account itself is not touched.
 
 ### Rate limiting
@@ -293,8 +314,8 @@ account. The Authentik account itself is not touched.
 A fixed window of `RateLimit:PermitLimit` requests per `RateLimit:WindowSeconds`, counted per signed-in user
 (`sub`) and per client IP address for anonymous requests. Over the limit the answer is **429** with a
 `Retry-After` header and the usual envelope. `/health` is never limited. Presigned uploads and downloads go
-straight to SeaweedFS and are not counted. Behind a reverse proxy all anonymous requests share the proxy's IP;
-they can only reach `/health` or get 401, so this is harmless.
+straight to SeaweedFS and are not counted. Behind the reverse proxy the client IP is the last entry of
+`X-Forwarded-For` (the one the proxy appends), so a client cannot pick its own bucket by sending that header.
 
 Every response, including errors, uses the same envelope (`ApiResponse` / `ApiResponse<T>`):
 

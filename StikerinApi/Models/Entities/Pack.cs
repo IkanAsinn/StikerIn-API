@@ -26,4 +26,9 @@ public class Pack : AuditableEntity
     /// Set when the pack is deleted. The row stays as a tombstone so other devices learn about the delete.
     /// </summary>
     public DateTime? UtcDeletedDate { get; set; }
+
+    /// <summary>
+    /// The user's change number of this pack's last create, update or delete. The sync cursor is built from it.
+    /// </summary>
+    public long ChangeSeq { get; set; }
 }

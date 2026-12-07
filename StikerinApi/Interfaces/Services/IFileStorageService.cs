@@ -6,9 +6,9 @@ namespace StikerinApi.Interfaces.Services;
 public interface IFileStorageService
 {
     /// <summary>
-    /// A URL a phone can PUT the bytes to, signed for the public endpoint.
+    /// A URL a phone can PUT exactly sizeBytes bytes to, signed for the public endpoint.
     /// </summary>
-    Task<string> GetUploadUrlAsync(string objectKey, DateTime utcExpiryDate);
+    Task<string> GetUploadUrlAsync(string objectKey, long sizeBytes, DateTime utcExpiryDate);
 
     /// <summary>
     /// A URL a phone can GET the bytes from, signed for the public endpoint.
@@ -19,6 +19,11 @@ public interface IFileStorageService
     /// The object's size in bytes, or null when it does not exist.
     /// </summary>
     Task<long?> GetObjectSizeAsync(string objectKey, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Copies an object inside the bucket, replacing the destination if it exists.
+    /// </summary>
+    Task CopyObjectAsync(string sourceObjectKey, string destinationObjectKey, CancellationToken cancellationToken);
 
     /// <summary>
     /// Deletes the object. Deleting a missing object succeeds.
