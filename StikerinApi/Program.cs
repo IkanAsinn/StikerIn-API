@@ -57,6 +57,12 @@ builder.Services
     .ValidateOnStart();
 
 builder.Services
+    .AddOptions<SyncOptions>()
+    .BindConfiguration(ConfigurationSections.Sync)
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+builder.Services
     .AddOptions<OpenTelemetryOptions>()
     .BindConfiguration(ConfigurationSections.OpenTelemetry)
     .ValidateDataAnnotations()
@@ -256,12 +262,14 @@ if (builder.Environment.IsDevelopment())
 // ---------------------------------------------------------------------------
 
 builder.Services.AddScoped<IUserRepository, UserRepository>();
+builder.Services.AddScoped<IPackRepository, PackRepository>();
 
 // ---------------------------------------------------------------------------
 // Services
 // ---------------------------------------------------------------------------
 
 builder.Services.AddScoped<IUserService, UserService>();
+builder.Services.AddScoped<IPackService, PackService>();
 
 // ---------------------------------------------------------------------------
 // HTTP pipeline

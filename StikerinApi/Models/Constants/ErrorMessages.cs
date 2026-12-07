@@ -16,4 +16,13 @@ public static class ErrorMessages
     {
         public const string NotFound = "User with id '{0}' was not found.";
     }
+
+    public static class Packs
+    {
+        public const string NotFound = "Pack with id '{0}' was not found.";
+        public const string AlreadyExists = "Pack with id '{0}' already exists. Update it with PUT and its current version.";
+        public const string Deleted = "Pack with id '{0}' was deleted.";
+        public const string VersionConflict = "Pack with id '{0}' was changed elsewhere. You edited version {1}, the server has version {2}.";
+        public const string IdsInUse = "The pack id or one of its sticker ids is already used by another pack.";
+    }
 }

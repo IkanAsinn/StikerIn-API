@@ -95,6 +95,7 @@ on the user's first request, by `CurrentUserMiddleware`. All other tables refer 
 | `Database`      | `DatabaseOptions`      | `ConnectionString`                                          |
 | `Auth`          | `AuthOptions`          | `Authority` (Authentik issuer), `Audience` (client id), `RequireHttpsMetadata` |
 | `Quota`         | `QuotaOptions`         | `DefaultQuotaBytes` for new users (default 200 MB)          |
+| `Sync`          | `SyncOptions`          | `CursorOverlapSeconds`: how far `nextSince` is moved back (default 60) |
 | `OpenTelemetry` | `OpenTelemetryOptions` | OTLP gRPC `Endpoint` (traces, metrics, logs)                |
 
 ## Secrets
@@ -172,9 +173,30 @@ the commit SHA, so traces and logs can be matched to a build.
 
 ## Endpoints
 
-| Method | Route               | Roles       | Purpose                                  |
-|--------|---------------------|-------------|------------------------------------------|
-| GET    | `/api/v1/users/me`  | Admin, User | Current user, roles and remaining quota  |
+| Method | Route                  | Roles       | Purpose                                                        |
+|--------|------------------------|-------------|----------------------------------------------------------------|
+| GET    | `/api/v1/users/me`     | Admin, User | Current user, roles and remaining quota                        |
+| GET    | `/api/v1/packs?since=` | Admin, User | Packs changed since `since` (tombstones included), plus `nextSince` |
+| GET    | `/api/v1/packs/{id}`   | Admin, User | One live pack with its stickers                                |
+| POST   | `/api/v1/packs`        | Admin, User | Back up a new pack (id generated on the phone)                 |
+| PUT    | `/api/v1/packs/{id}`   | Admin, User | Replace a pack and its whole sticker list, with `baseVersion`  |
+| DELETE | `/api/v1/packs/{id}`   | Admin, User | Soft delete (kept as a tombstone for other devices)            |
+
+### Pack sync rules
+
+- **Ids** of packs and stickers are UUIDv7, generated on the phone. A sticker moved to another pack gets a new id.
+- **Create** with `POST`. If the id already exists the answer is **409**; update it with `PUT` instead.
+- **Update** with `PUT` and `baseVersion`, the server version the phone last saw. The server saves only if
+  it still has that version, and answers with the new version. Otherwise **409**: fetch the pack with
+  `GET /api/v1/packs/{id}`, keep the server copy, and save the local one as a new pack marked "(konflik)".
+- The sticker list in `PUT` is the **whole** list, in order. Stickers left out are removed.
+- `layers` (JSON array) and `effect` (JSON object or null) are stored as the app sends them.
+- **Sync**: call `GET /api/v1/packs` without `since` on a new phone, then always pass the `nextSince` of the
+  previous answer. Never use the phone's clock. Some packs may come back twice; skip those whose version
+  the phone already has. A pack with `utcDeletedDate` was deleted on another device.
+- **Validation** follows WhatsApp: at most 30 stickers and 3 emojis per sticker, and a pack is either
+  animated (gif/video stickers with `trimStartMs` < `trimEndMs`) or static (image stickers, no trim).
+- File ids (`trayFileId`, `sourceFileId`, `maskFileId`) are not checked yet; that comes with the file endpoints.
 
 Every response, including errors, uses the same envelope (`ApiResponse` / `ApiResponse<T>`):
 

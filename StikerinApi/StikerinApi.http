@@ -8,3 +8,56 @@ GET {{baseUrl}}/health
 ### Current user (created on the first signed-in request)
 GET {{baseUrl}}/api/v1/users/me
 Authorization: Bearer {{token}}
+
+### Sync: every live pack (first sync / restore)
+# @name sync
+GET {{baseUrl}}/api/v1/packs
+Authorization: Bearer {{token}}
+
+### Sync: changes since the previous answer's nextSince
+GET {{baseUrl}}/api/v1/packs?since={{sync.response.body.$.data.nextSince}}
+Authorization: Bearer {{token}}
+
+### Back up a new pack (ids are UUIDv7 generated on the phone)
+@packId = 01938f2e-7c00-7000-8000-000000000001
+POST {{baseUrl}}/api/v1/packs
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "id": "{{packId}}",
+  "name": "Kucing Burik",
+  "author": "IkanAsin",
+  "isAnimated": false,
+  "stickers": [
+    {
+      "id": "01938f2e-7c00-7000-8000-000000000002",
+      "emojis": ["😹"],
+      "keepBackground": false,
+      "sourceKind": "image",
+      "effect": { "resolutionPx": 96, "jpegQuality": 10, "saturation": 1.5, "noise": 0.2, "keepTextSharp": true },
+      "layers": [{ "type": "text", "text": "anjay", "fontId": "inter", "sizeSp": 32 }]
+    }
+  ]
+}
+
+### Get one pack
+GET {{baseUrl}}/api/v1/packs/{{packId}}
+Authorization: Bearer {{token}}
+
+### Update: whole sticker list, with the version the phone last saw
+PUT {{baseUrl}}/api/v1/packs/{{packId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "baseVersion": 1,
+  "name": "Kucing Burik 2",
+  "author": "IkanAsin",
+  "isAnimated": false,
+  "stickers": []
+}
+
+### Delete (soft)
+DELETE {{baseUrl}}/api/v1/packs/{{packId}}
+Authorization: Bearer {{token}}

@@ -9,4 +9,13 @@ public static class ResponseMessages
     {
         public const string CurrentUserRetrieved = "Current user retrieved successfully.";
     }
+
+    public static class Packs
+    {
+        public const string ChangesRetrieved = "Pack changes retrieved successfully.";
+        public const string RetrievedOne = "Pack retrieved successfully.";
+        public const string Created = "Pack created successfully.";
+        public const string Updated = "Pack updated successfully.";
+        public const string Deleted = "Pack deleted successfully.";
+    }
 }
