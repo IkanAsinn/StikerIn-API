@@ -27,6 +27,10 @@ public class SaveStickerPayload
     [Required(ErrorMessage = ValidationMessages.Required)]
     public string SourceKind { get; set; } = string.Empty;
 
+    /// <summary>
+    /// The confirmed source file (photo, GIF or video). Upload it before saving the pack.
+    /// </summary>
+    [Required(ErrorMessage = ValidationMessages.Required)]
     public Guid? SourceFileId { get; set; }
 
     public Guid? MaskFileId { get; set; }

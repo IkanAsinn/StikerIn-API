@@ -25,6 +25,9 @@ docker compose up -d
 dotnet user-secrets set "Database:ConnectionString" "Host=localhost;Port=5432;Database=stikerin;Username=postgres;Password=postgres" --project StikerinApi
 dotnet user-secrets set "Auth:Authority" "https://<auth-domain>/application/o/stikerin/" --project StikerinApi
 dotnet user-secrets set "Auth:Audience" "<client id of the Authentik provider>" --project StikerinApi
+dotnet user-secrets set "Storage:ServiceUrl" "http://localhost:8333" --project StikerinApi
+dotnet user-secrets set "Storage:AccessKey" "<SeaweedFS access key>" --project StikerinApi
+dotnet user-secrets set "Storage:SecretKey" "<SeaweedFS secret key>" --project StikerinApi
 
 # 3. Run the API
 dotnet run --project StikerinApi
@@ -37,7 +40,7 @@ dotnet run --project StikerinApi
 - Telemetry UI: http://localhost:18888
 - Sample requests: `StikerinApi/StikerinApi.http`
 
-SeaweedFS is **not** part of `docker-compose.yml`. It runs as its own container.
+SeaweedFS is **not** part of `docker-compose.yml`. It runs as its own container (see "SeaweedFS setup").
 
 > The SQL in `StikerinApi/Data/Scripts` runs automatically only the **first** time the Postgres
 > container creates its volume. After adding a script, run it by hand or recreate the volume
@@ -76,6 +79,43 @@ Sign in from the app, or use any OAuth2 client that supports authorization code 
 helper with the scopes `openid profile stikerin-roles`. Decode the access token (e.g. on jwt.io) and check
 that `aud` is the client id and that `roles` is present.
 
+## SeaweedFS setup
+
+SeaweedFS runs as its own container with the S3 gateway on, e.g. `weed server -s3 -s3.config=/etc/s3.json`.
+
+1. **Credentials**: give the API one identity in `s3.json`:
+
+   ```json
+   { "identities": [ { "name": "stikerin-api",
+       "credentials": [ { "accessKey": "<access key>", "secretKey": "<secret key>" } ],
+       "actions": [ "Read:stikerin", "Write:stikerin", "List:stikerin" ] } ] }
+   ```
+
+2. **Bucket**: create a private bucket named like `Storage:BucketName` (default `stikerin`), e.g. with
+   `weed shell` → `s3.bucket.create -name stikerin`. Never allow anonymous access; phones only use
+   presigned URLs.
+3. **Network**: the API reaches the S3 port (8333) over the internal network (`Storage:ServiceUrl`,
+   e.g. `http://seaweedfs:8333`). Phones need a public HTTPS name for the same port, through the same
+   reverse proxy as the API (`Storage:PublicServiceUrl`, e.g. `https://s3.example.com`). Presigned URLs
+   are signed for that host, so the proxy must pass the `Host` header through unchanged.
+
+### Upload flow (phone)
+
+1. `POST /api/v1/files/upload-url` with `kind`, `sizeBytes` and the `sha256` of the bytes.
+   - `alreadyUploaded: true`: this user already has these bytes. Use `file.id`, skip to step 4.
+   - Otherwise PUT the raw bytes to `uploadUrl` before `utcUploadUrlExpiryDate` (15 minutes).
+2. `POST /api/v1/files/{id}/confirm`. The server checks the object's size in the bucket and only then
+   counts it in the quota. A size different from the declared one is rejected and the object deleted;
+   ask for a new upload URL with the right size.
+3. If the quota is full, step 1 or 2 answers **413**.
+4. Save the pack. Every file it points to (`trayFileId`, `sourceFileId`, `maskFileId`, and `fileId` /
+   `maskFileId` inside image layers) must be a **confirmed** file of the same user, or the pack is refused.
+
+To restore, call `GET /api/v1/files/{id}/download-url` for each file and GET the returned URL.
+
+Limits per kind: `source` 50 MB, `layer_image` 20 MB, `font` 10 MB, `mask` 5 MB, `tray` 1 MB.
+The `sha256` is not recomputed by the server: it only lets a user skip uploading their own bytes twice.
+
 ## Database layout
 
 | Schema   | Owner       | Access                                       |
@@ -95,6 +135,7 @@ on the user's first request, by `CurrentUserMiddleware`. All other tables refer 
 | `Database`      | `DatabaseOptions`      | `ConnectionString`                                          |
 | `Auth`          | `AuthOptions`          | `Authority` (Authentik issuer), `Audience` (client id), `RequireHttpsMetadata` |
 | `Quota`         | `QuotaOptions`         | `DefaultQuotaBytes` for new users (default 200 MB)          |
+| `Storage`       | `StorageOptions`       | `ServiceUrl`, `PublicServiceUrl` (unset = `ServiceUrl`), `BucketName`, `AccessKey`, `SecretKey`, `Region`, `PresignedUrlExpiryMinutes` |
 | `Sync`          | `SyncOptions`          | `CursorOverlapSeconds`: how far `nextSince` is moved back (default 60) |
 | `OpenTelemetry` | `OpenTelemetryOptions` | OTLP gRPC `Endpoint` (traces, metrics, logs)                |
 
@@ -109,6 +150,10 @@ not secret, but they differ per environment, so they are set the same way.
 | `Database:ConnectionString`  | yes      |
 | `Auth:Authority`             | yes      |
 | `Auth:Audience`              | yes      |
+| `Storage:ServiceUrl`         | yes      |
+| `Storage:PublicServiceUrl`   | in production (the public HTTPS name of SeaweedFS's S3 port) |
+| `Storage:AccessKey`          | yes      |
+| `Storage:SecretKey`          | yes      |
 
 **Development: user secrets.** The project has a `UserSecretsId`, and ASP.NET Core loads user secrets
 automatically when `ASPNETCORE_ENVIRONMENT=Development`. They are stored outside the repository, in
@@ -127,6 +172,10 @@ dotnet user-secrets remove "Auth:Audience" --project StikerinApi
 Database__ConnectionString="Host=...;Database=...;Username=...;Password=..."
 Auth__Authority="https://<auth-domain>/application/o/stikerin/"
 Auth__Audience="<client id>"
+Storage__ServiceUrl="http://seaweedfs:8333"
+Storage__PublicServiceUrl="https://s3.example.com"
+Storage__AccessKey="<access key>"
+Storage__SecretKey="<secret key>"
 OpenTelemetry__Endpoint="http://otel-collector:4317"
 ```
 
@@ -160,6 +209,10 @@ builds anything.
 Database__ConnectionString=Host=...;Port=5432;Database=...;Username=...;Password=...
 Auth__Authority=https://<auth-domain>/application/o/stikerin/
 Auth__Audience=<client id>
+Storage__ServiceUrl=http://<seaweedfs container>:8333
+Storage__PublicServiceUrl=https://<public s3 domain>
+Storage__AccessKey=<access key>
+Storage__SecretKey=<secret key>
 OpenTelemetry__Endpoint=http://<otel-collector>:4317
 ```
 
@@ -181,6 +234,9 @@ the commit SHA, so traces and logs can be matched to a build.
 | POST   | `/api/v1/packs`        | Admin, User | Back up a new pack (id generated on the phone)                 |
 | PUT    | `/api/v1/packs/{id}`   | Admin, User | Replace a pack and its whole sticker list, with `baseVersion`  |
 | DELETE | `/api/v1/packs/{id}`   | Admin, User | Soft delete (kept as a tombstone for other devices)            |
+| POST   | `/api/v1/files/upload-url`        | Admin, User | Register a file, get a presigned PUT URL (or `alreadyUploaded`) |
+| POST   | `/api/v1/files/{id}/confirm`      | Admin, User | Check the uploaded object and count it in the quota  |
+| GET    | `/api/v1/files/{id}/download-url` | Admin, User | Presigned GET URL of a confirmed file, for restore   |
 
 ### Pack sync rules
 
@@ -196,7 +252,8 @@ the commit SHA, so traces and logs can be matched to a build.
   the phone already has. A pack with `utcDeletedDate` was deleted on another device.
 - **Validation** follows WhatsApp: at most 30 stickers and 3 emojis per sticker, and a pack is either
   animated (gif/video stickers with `trimStartMs` < `trimEndMs`) or static (image stickers, no trim).
-- File ids (`trayFileId`, `sourceFileId`, `maskFileId`) are not checked yet; that comes with the file endpoints.
+- Every sticker needs a `sourceFileId`. All referenced files must be confirmed files of the same user
+  (see "Upload flow").
 
 Every response, including errors, uses the same envelope (`ApiResponse` / `ApiResponse<T>`):
 

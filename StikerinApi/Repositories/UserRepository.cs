@@ -48,6 +48,31 @@ public class UserRepository : IUserRepository
         return user;
     }
 
+    public async Task<User?> GetByIdAsync(Guid id, CancellationToken cancellationToken)
+    {
+        using MethodLogScope methodLog = _logger.BeginMethodLog();
+        methodLog.LogParameter(nameof(id), id);
+
+        DynamicParameters parameters = new DynamicParameters();
+        parameters.Add("p_id", id, DbType.Guid);
+
+        await using NpgsqlConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+
+        CommandDefinition command = new CommandDefinition(
+            commandText: StoredProcedures.Users.GetById,
+            parameters: parameters,
+            commandType: CommandType.StoredProcedure,
+            cancellationToken: cancellationToken);
+
+        User? user = await connection.QuerySingleOrDefaultAsync<User>(command);
+
+        bool isFound = user is not null;
+        methodLog.LogParameter(nameof(isFound), isFound);
+        methodLog.LogSuccess();
+
+        return user;
+    }
+
     public async Task<User> CreateIfMissingAsync(User user, CancellationToken cancellationToken)
     {
         using MethodLogScope methodLog = _logger.BeginMethodLog();

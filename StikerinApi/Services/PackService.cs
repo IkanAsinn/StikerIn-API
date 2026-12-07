@@ -23,17 +23,20 @@ public class PackService : IPackService
     private const int UuidV7Version = 7;
 
     private readonly IPackRepository _packRepository;
+    private readonly IFileRepository _fileRepository;
     private readonly SyncOptions _syncOptions;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<PackService> _logger;
 
     public PackService(
         IPackRepository packRepository,
+        IFileRepository fileRepository,
         IOptions<SyncOptions> syncOptions,
         TimeProvider timeProvider,
         ILogger<PackService> logger)
     {
         _packRepository = packRepository;
+        _fileRepository = fileRepository;
         _syncOptions = syncOptions.Value;
         _timeProvider = timeProvider;
         _logger = logger;
@@ -108,6 +111,8 @@ public class PackService : IPackService
 
         List<Sticker> stickers = BuildStickers(pack.Id, pack.IsAnimated, payload.Stickers);
 
+        await EnsureFilesAreConfirmedAsync(pack, stickers, currentUserId, cancellationToken);
+
         Pack? createdPack = await _packRepository.CreateWithStickersAsync(pack, stickers, cancellationToken);
 
         if (createdPack is null)
@@ -148,6 +153,8 @@ public class PackService : IPackService
         pack.UtcUpdatedDate = _timeProvider.GetUtcNow().UtcDateTime;
 
         List<Sticker> stickers = BuildStickers(pack.Id, pack.IsAnimated, payload.Stickers);
+
+        await EnsureFilesAreConfirmedAsync(pack, stickers, currentUserId, cancellationToken);
 
         Pack? updatedPack = await _packRepository.UpdateWithStickersAsync(pack, baseVersion, stickers, cancellationToken);
 
@@ -199,6 +206,93 @@ public class PackService : IPackService
         methodLog.LogSuccess();
 
         return PackMapper.ToResponse(existingPack, new List<Sticker>());
+    }
+
+    /// <summary>
+    /// Every file the pack points to (tray, sources, masks and the files inside image layers) must be a
+    /// confirmed file of this user, so a restore can always download it.
+    /// </summary>
+    private async Task EnsureFilesAreConfirmedAsync(Pack pack, IReadOnlyList<Sticker> stickers, Guid currentUserId, CancellationToken cancellationToken)
+    {
+        HashSet<Guid> referencedFileIds = CollectFileIds(pack, stickers);
+
+        if (referencedFileIds.Count == 0)
+        {
+            return;
+        }
+
+        IReadOnlyList<Guid> confirmedFileIds = await _fileRepository.GetIdsByStatusAsync(
+            currentUserId,
+            referencedFileIds,
+            FileStatuses.Confirmed,
+            cancellationToken);
+
+        referencedFileIds.ExceptWith(confirmedFileIds);
+
+        if (referencedFileIds.Count == 0)
+        {
+            return;
+        }
+
+        List<string> errors = new List<string>();
+
+        foreach (Guid missingFileId in referencedFileIds)
+        {
+            errors.Add(string.Format(ValidationMessages.Packs.FileNotAvailable, missingFileId));
+        }
+
+        throw new BadRequestException(ErrorMessages.ValidationFailed, errors);
+    }
+
+    private static HashSet<Guid> CollectFileIds(Pack pack, IReadOnlyList<Sticker> stickers)
+    {
+        HashSet<Guid> fileIds = new HashSet<Guid>();
+
+        AddIfPresent(fileIds, pack.TrayFileId);
+
+        foreach (Sticker sticker in stickers)
+        {
+            AddIfPresent(fileIds, sticker.SourceFileId);
+            AddIfPresent(fileIds, sticker.MaskFileId);
+            AddLayerFileIds(fileIds, sticker.Layers);
+        }
+
+        return fileIds;
+    }
+
+    /// <summary>
+    /// Reads fileId and maskFileId (UUID strings) of every layer object. Other layer content is not inspected.
+    /// </summary>
+    private static void AddLayerFileIds(HashSet<Guid> fileIds, string layersJson)
+    {
+        using JsonDocument layers = JsonDocument.Parse(layersJson);
+
+        foreach (JsonElement layer in layers.RootElement.EnumerateArray())
+        {
+            if (layer.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            foreach (string propertyName in LayerJsonProperties.FileIdProperties)
+            {
+                bool hasStringValue = layer.TryGetProperty(propertyName, out JsonElement fileIdElement)
+                    && fileIdElement.ValueKind == JsonValueKind.String;
+
+                if (hasStringValue && fileIdElement.TryGetGuid(out Guid fileId))
+                {
+                    fileIds.Add(fileId);
+                }
+            }
+        }
+    }
+
+    private static void AddIfPresent(HashSet<Guid> fileIds, Guid? fileId)
+    {
+        if (fileId is not null)
+        {
+            fileIds.Add(fileId.Value);
+        }
     }
 
     /// <summary>

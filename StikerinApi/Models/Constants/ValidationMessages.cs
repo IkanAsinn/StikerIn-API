@@ -11,6 +11,13 @@ public static class ValidationMessages
     public const string MaxItems = "{0} must not contain more than {1} items.";
     public const string LengthRange = "{0} must be between {2} and {1} characters.";
     public const string Range = "{0} must be between {1} and {2}.";
+    public const string Sha256Hex = "{0} must be a SHA-256 hash written as 64 hexadecimal characters.";
+
+    public static class Files
+    {
+        public const string KindInvalid = "Kind must be source, mask, layer_image, font or tray.";
+        public const string TooLarge = "A {0} file must not exceed {1} bytes.";
+    }
 
     public static class Packs
     {
@@ -27,5 +34,6 @@ public static class ValidationMessages
         public const string LayersTooLarge = "Sticker {0}: layers must not exceed {1} characters of JSON.";
         public const string EffectNotObject = "Sticker {0}: effect must be a JSON object or null.";
         public const string EffectTooLarge = "Sticker {0}: effect must not exceed {1} characters of JSON.";
+        public const string FileNotAvailable = "File '{0}' does not exist or has not been confirmed yet.";
     }
 }

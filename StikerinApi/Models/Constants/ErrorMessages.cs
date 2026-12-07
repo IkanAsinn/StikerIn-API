@@ -17,6 +17,14 @@ public static class ErrorMessages
         public const string NotFound = "User with id '{0}' was not found.";
     }
 
+    public static class Files
+    {
+        public const string NotFound = "File with id '{0}' was not found.";
+        public const string NotUploaded = "File with id '{0}' has not been uploaded yet. PUT the bytes to the upload URL first.";
+        public const string SizeMismatch = "File with id '{0}' was uploaded with {1} bytes but {2} were declared. Ask for a new upload URL and upload it again.";
+        public const string QuotaExceeded = "Not enough backup space: {0} bytes needed, {1} bytes left.";
+    }
+
     public static class Packs
     {
         public const string NotFound = "Pack with id '{0}' was not found.";

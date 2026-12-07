@@ -10,6 +10,14 @@ public static class ResponseMessages
         public const string CurrentUserRetrieved = "Current user retrieved successfully.";
     }
 
+    public static class Files
+    {
+        public const string UploadCreated = "Upload URL created successfully.";
+        public const string AlreadyUploaded = "File is already uploaded.";
+        public const string Confirmed = "File confirmed successfully.";
+        public const string DownloadCreated = "Download URL created successfully.";
+    }
+
     public static class Packs
     {
         public const string ChangesRetrieved = "Pack changes retrieved successfully.";

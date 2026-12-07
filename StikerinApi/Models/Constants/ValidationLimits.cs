@@ -23,6 +23,12 @@ public static class ValidationLimits
     /// </summary>
     public const int EmojiMaxLength = 32;
 
+    public const long MaxSourceFileBytes = 52428800;      // 50 MB: photo, GIF or video
+    public const long MaxMaskFileBytes = 5242880;         // 5 MB
+    public const long MaxLayerImageFileBytes = 20971520;  // 20 MB
+    public const long MaxFontFileBytes = 10485760;        // 10 MB
+    public const long MaxTrayFileBytes = 1048576;         // 1 MB
+
     public const int LayersMaxJsonLength = 65536;
     public const int EffectMaxJsonLength = 4096;
 }

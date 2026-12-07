@@ -9,5 +9,6 @@ public static class ConfigurationSections
     public const string Auth = "Auth";
     public const string Quota = "Quota";
     public const string Sync = "Sync";
+    public const string Storage = "Storage";
     public const string OpenTelemetry = "OpenTelemetry";
 }

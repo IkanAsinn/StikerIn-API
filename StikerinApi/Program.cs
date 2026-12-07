@@ -1,3 +1,5 @@
+using Amazon.Runtime;
+using Amazon.S3;
 using Dapper;
 using StikerinApi.Extensions;
 using StikerinApi.Helpers;
@@ -63,6 +65,12 @@ builder.Services
     .ValidateOnStart();
 
 builder.Services
+    .AddOptions<StorageOptions>()
+    .BindConfiguration(ConfigurationSections.Storage)
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+builder.Services
     .AddOptions<OpenTelemetryOptions>()
     .BindConfiguration(ConfigurationSections.OpenTelemetry)
     .ValidateDataAnnotations()
@@ -82,6 +90,29 @@ builder.Services.AddSingleton<NpgsqlDataSource>(serviceProvider =>
     dataSourceBuilder.UseLoggerFactory(loggerFactory);
 
     return dataSourceBuilder.Build();
+});
+
+// ---------------------------------------------------------------------------
+// File storage (SeaweedFS through its S3 API)
+// ---------------------------------------------------------------------------
+
+// Internal client: the API talks to SeaweedFS over the Docker network.
+builder.Services.AddKeyedSingleton<IAmazonS3>(StorageConstants.InternalClientKey, (serviceProvider, key) =>
+{
+    StorageOptions storageOptions = serviceProvider.GetRequiredService<IOptions<StorageOptions>>().Value;
+
+    return CreateS3Client(storageOptions, storageOptions.ServiceUrl);
+});
+
+// Public client: only signs URLs for phones, with the host they reach SeaweedFS on.
+builder.Services.AddKeyedSingleton<IAmazonS3>(StorageConstants.PublicClientKey, (serviceProvider, key) =>
+{
+    StorageOptions storageOptions = serviceProvider.GetRequiredService<IOptions<StorageOptions>>().Value;
+    string publicServiceUrl = string.IsNullOrWhiteSpace(storageOptions.PublicServiceUrl)
+        ? storageOptions.ServiceUrl
+        : storageOptions.PublicServiceUrl;
+
+    return CreateS3Client(storageOptions, publicServiceUrl);
 });
 
 // ---------------------------------------------------------------------------
@@ -263,6 +294,7 @@ if (builder.Environment.IsDevelopment())
 
 builder.Services.AddScoped<IUserRepository, UserRepository>();
 builder.Services.AddScoped<IPackRepository, PackRepository>();
+builder.Services.AddScoped<IFileRepository, FileRepository>();
 
 // ---------------------------------------------------------------------------
 // Services
@@ -270,6 +302,8 @@ builder.Services.AddScoped<IPackRepository, PackRepository>();
 
 builder.Services.AddScoped<IUserService, UserService>();
 builder.Services.AddScoped<IPackService, PackService>();
+builder.Services.AddScoped<IFileStorageService, S3FileStorageService>();
+builder.Services.AddScoped<IFileService, FileService>();
 
 // ---------------------------------------------------------------------------
 // HTTP pipeline
@@ -302,3 +336,21 @@ app.MapControllers();
 app.MapHealthChecks("/health");
 
 await app.RunAsync();
+
+// SeaweedFS speaks the S3 API with path-style URLs (http://host/bucket/key). Checksums are only sent
+// when an operation requires them, because S3-compatible servers do not all support the newer ones.
+static AmazonS3Client CreateS3Client(StorageOptions storageOptions, string serviceUrl)
+{
+    AmazonS3Config config = new AmazonS3Config
+    {
+        ServiceURL = serviceUrl,
+        ForcePathStyle = true,
+        AuthenticationRegion = storageOptions.Region,
+        RequestChecksumCalculation = RequestChecksumCalculation.WHEN_REQUIRED,
+        ResponseChecksumValidation = ResponseChecksumValidation.WHEN_REQUIRED
+    };
+
+    BasicAWSCredentials credentials = new BasicAWSCredentials(storageOptions.AccessKey, storageOptions.SecretKey);
+
+    return new AmazonS3Client(credentials, config);
+}

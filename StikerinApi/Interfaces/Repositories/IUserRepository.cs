@@ -6,6 +6,8 @@ public interface IUserRepository
 {
     Task<User?> GetBySubjectAsync(string subject, CancellationToken cancellationToken);
 
+    Task<User?> GetByIdAsync(Guid id, CancellationToken cancellationToken);
+
     /// <summary>
     /// Inserts the user unless one with the same subject exists, and returns the stored row either way.
     /// </summary>
