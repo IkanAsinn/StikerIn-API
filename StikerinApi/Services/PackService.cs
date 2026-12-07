@@ -445,6 +445,18 @@ public class PackService : IPackService
             }
         }
 
+        if (sticker.SourceOptions is JsonElement sourceOptions && sourceOptions.ValueKind != JsonValueKind.Null)
+        {
+            if (sourceOptions.ValueKind != JsonValueKind.Object)
+            {
+                errors.Add(string.Format(ValidationMessages.Packs.SourceOptionsNotObject, index));
+            }
+            else if (sourceOptions.GetRawText().Length > ValidationLimits.SourceOptionsMaxJsonLength)
+            {
+                errors.Add(string.Format(ValidationMessages.Packs.SourceOptionsTooLarge, index, ValidationLimits.SourceOptionsMaxJsonLength));
+            }
+        }
+
         if (sticker.Effect is JsonElement effect && effect.ValueKind != JsonValueKind.Null)
         {
             if (effect.ValueKind != JsonValueKind.Object)

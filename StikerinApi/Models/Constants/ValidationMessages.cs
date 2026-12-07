@@ -33,6 +33,8 @@ public static class ValidationMessages
         public const string LayersNotArray = "Sticker {0}: layers must be a JSON array.";
         public const string LayersTooLarge = "Sticker {0}: layers must not exceed {1} characters of JSON.";
         public const string EffectNotObject = "Sticker {0}: effect must be a JSON object or null.";
+        public const string SourceOptionsNotObject = "Sticker {0}: sourceOptions must be a JSON object or null.";
+        public const string SourceOptionsTooLarge = "Sticker {0}: sourceOptions must not exceed {1} characters of JSON.";
         public const string EffectTooLarge = "Sticker {0}: effect must not exceed {1} characters of JSON.";
         public const string FileNotAvailable = "File '{0}' does not exist or has not been confirmed yet.";
     }

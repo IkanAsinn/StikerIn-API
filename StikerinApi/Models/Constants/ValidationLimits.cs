@@ -31,4 +31,5 @@ public static class ValidationLimits
 
     public const int LayersMaxJsonLength = 65536;
     public const int EffectMaxJsonLength = 4096;
+    public const int SourceOptionsMaxJsonLength = 1024;
 }

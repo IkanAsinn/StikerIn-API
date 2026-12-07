@@ -32,6 +32,8 @@ public class Sticker : AuditableEntity
 
     public int? TrimEndMs { get; set; }
 
+    public string? SourceOptions { get; set; }
+
     public string? Effect { get; set; }
 
     public string Layers { get; set; } = string.Empty;

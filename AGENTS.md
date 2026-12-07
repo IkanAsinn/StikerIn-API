@@ -206,13 +206,13 @@ Request flow: `Controller → IService → Service → IRepository → Repositor
 ### 13. Middlewares
 
 - Put middlewares in `Middlewares/` as convention-based classes with `InvokeAsync(HttpContext)`.
+- `ExceptionHandlingMiddleware` is the safety net for exceptions thrown outside controllers. Controller exceptions are handled by `BaseController.HandleException`.
 
 ### 13a. Workers
 
 - Background jobs go in `Workers/` as `BackgroundService` classes, registered with `AddHostedService<T>()` in the *Workers* section of `Program.cs`.
 - A worker only schedules. It creates a DI scope per run (`IServiceScopeFactory.CreateAsyncScope()`), resolves a service interface and calls it. The rules live in that service.
 - A worker catches and logs a failed run so the next run still happens. Audit fields written by a worker use `AuditConstants.SystemUserId`.
-- `ExceptionHandlingMiddleware` is the safety net for exceptions thrown outside controllers. Controller exceptions are handled by `BaseController.HandleException`.
 
 ### 14. Observability (OTLP)
 

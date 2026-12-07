@@ -55,6 +55,7 @@ public static class PackMapper
             MaskFileId = payload.MaskFileId,
             TrimStartMs = payload.TrimStartMs,
             TrimEndMs = payload.TrimEndMs,
+            SourceOptions = payload.SourceOptions?.GetRawText(),
             Effect = payload.Effect?.GetRawText(),
             Layers = payload.Layers?.GetRawText() ?? string.Empty
         };
@@ -103,6 +104,7 @@ public static class PackMapper
             MaskFileId = sticker.MaskFileId,
             TrimStartMs = sticker.TrimStartMs,
             TrimEndMs = sticker.TrimEndMs,
+            SourceOptions = sticker.SourceOptions is null ? null : JsonHelper.ParseElement(sticker.SourceOptions),
             Effect = sticker.Effect is null ? null : JsonHelper.ParseElement(sticker.Effect),
             Layers = JsonHelper.ParseElement(sticker.Layers),
             CreatedById = sticker.CreatedById,

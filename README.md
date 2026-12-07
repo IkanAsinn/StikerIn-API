@@ -249,7 +249,9 @@ the commit SHA, so traces and logs can be matched to a build.
   it still has that version, and answers with the new version. Otherwise **409**: fetch the pack with
   `GET /api/v1/packs/{id}`, keep the server copy, and save the local one as a new pack marked "(konflik)".
 - The sticker list in `PUT` is the **whole** list, in order. Stickers left out are removed.
-- `layers` (JSON array) and `effect` (JSON object or null) are stored as the app sends them.
+- `layers` (JSON array), `effect` and `sourceOptions` (JSON objects or null) are stored as the app sends them.
+  `sourceOptions` holds how the app reads the source, e.g. `{"fps":15,"crop":{"zoom":1,"offsetX":0,"offsetY":0}}`
+  for a GIF or video.
 - **Sync**: call `GET /api/v1/packs` without `since` on a new phone, then always pass the `nextSince` of the
   previous answer. Never use the phone's clock. Some packs may come back twice; skip those whose version
   the phone already has. A pack with `utcDeletedDate` was deleted on another device.

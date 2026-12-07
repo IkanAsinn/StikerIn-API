@@ -22,6 +22,8 @@ public class StickerResponse
 
     public int? TrimEndMs { get; set; }
 
+    public JsonElement? SourceOptions { get; set; }
+
     public JsonElement? Effect { get; set; }
 
     public JsonElement Layers { get; set; }

@@ -42,6 +42,11 @@ public class SaveStickerPayload
     public int? TrimEndMs { get; set; }
 
     /// <summary>
+    /// How the app reads the source (e.g. fps and crop of a GIF or video) as a JSON object, or null. Stored as it is.
+    /// </summary>
+    public JsonElement? SourceOptions { get; set; }
+
+    /// <summary>
     /// QualityEffect as a JSON object, or null for the original quality. Stored as it is.
     /// </summary>
     public JsonElement? Effect { get; set; }
