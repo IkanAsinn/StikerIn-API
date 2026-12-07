@@ -32,6 +32,9 @@ public static class ValidationMessages
         public const string EmojiInvalid = "Sticker {0}: every emoji must be non-empty and at most {1} characters.";
         public const string LayersNotArray = "Sticker {0}: layers must be a JSON array.";
         public const string LayersTooLarge = "Sticker {0}: layers must not exceed {1} characters of JSON.";
+        public const string LayerNotObject = "Sticker {0}: layer {1} must be a JSON object.";
+        public const string LayerIdNotUuidV7 = "Sticker {0}: layer {1} must have an id that is a UUIDv7.";
+        public const string LayerIdDuplicated = "Sticker {0}: layer {1} id '{2}' is used more than once.";
         public const string EffectNotObject = "Sticker {0}: effect must be a JSON object or null.";
         public const string SourceOptionsNotObject = "Sticker {0}: sourceOptions must be a JSON object or null.";
         public const string SourceOptionsTooLarge = "Sticker {0}: sourceOptions must not exceed {1} characters of JSON.";

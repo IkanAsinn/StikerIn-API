@@ -1,11 +1,16 @@
 namespace StikerinApi.Models.Constants;
 
 /// <summary>
-/// Properties of a layer object (in stickers.layers) that hold file ids. The API reads only these;
-/// the rest of a layer is stored as the app sends it.
+/// Properties of a layer object (in stickers.layers) that the API reads: its id and the file ids.
+/// The rest of a layer is stored as the app sends it.
 /// </summary>
 public static class LayerJsonProperties
 {
+    /// <summary>
+    /// The layer's own id: a UUIDv7, unique within its sticker.
+    /// </summary>
+    public const string Id = "id";
+
     public const string FileId = "fileId";
     public const string MaskFileId = "maskFileId";
 

@@ -243,7 +243,9 @@ the commit SHA, so traces and logs can be matched to a build.
 
 ### Pack sync rules
 
-- **Ids** of packs and stickers are UUIDv7, generated on the phone. A sticker moved to another pack gets a new id.
+- **Ids** of packs, stickers and layers are UUIDv7, generated on the phone; any other version is refused with
+  **400**. A sticker moved to another pack gets a new id. Every layer is a JSON object with an `id`, unique
+  within its sticker.
 - **Create** with `POST`. If the id already exists the answer is **409**; update it with `PUT` instead.
 - **Update** with `PUT` and `baseVersion`, the server version the phone last saw. The server saves only if
   it still has that version, and answers with the new version. Otherwise **409**: fetch the pack with

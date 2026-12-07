@@ -37,7 +37,7 @@ Content-Type: application/json
       "sourceKind": "image",
       "sourceFileId": "{{upload.response.body.$.data.file.id}}",
       "effect": { "resolutionPx": 96, "jpegQuality": 10, "saturation": 1.5, "noise": 0.2, "keepTextSharp": true },
-      "layers": [{ "type": "text", "text": "anjay", "fontId": "inter", "sizeSp": 32 }]
+      "layers": [{ "id": "01938f2e-7c00-7000-8000-000000000003", "type": "text", "text": "anjay", "fontId": "inter", "sizeSp": 32 }]
     }
   ]
 }

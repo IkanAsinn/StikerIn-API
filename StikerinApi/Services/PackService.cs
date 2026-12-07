@@ -431,6 +431,43 @@ public class PackService : IPackService
         }
     }
 
+    /// <summary>
+    /// Every layer is an object whose id is a UUIDv7, unique within the sticker.
+    /// </summary>
+    private static void ValidateLayerIds(int stickerIndex, JsonElement layers, List<string> errors)
+    {
+        HashSet<Guid> seenLayerIds = new HashSet<Guid>();
+        int layerIndex = 0;
+
+        foreach (JsonElement layer in layers.EnumerateArray())
+        {
+            if (layer.ValueKind != JsonValueKind.Object)
+            {
+                errors.Add(string.Format(ValidationMessages.Packs.LayerNotObject, stickerIndex, layerIndex));
+                layerIndex++;
+                continue;
+            }
+
+            bool hasStringId = layer.TryGetProperty(LayerJsonProperties.Id, out JsonElement idElement)
+                && idElement.ValueKind == JsonValueKind.String;
+            Guid layerId = Guid.Empty;
+            bool isUuidV7 = hasStringId
+                && idElement.TryGetGuid(out layerId)
+                && layerId.Version == UuidV7Version;
+
+            if (!isUuidV7)
+            {
+                errors.Add(string.Format(ValidationMessages.Packs.LayerIdNotUuidV7, stickerIndex, layerIndex));
+            }
+            else if (!seenLayerIds.Add(layerId))
+            {
+                errors.Add(string.Format(ValidationMessages.Packs.LayerIdDuplicated, stickerIndex, layerIndex, layerId));
+            }
+
+            layerIndex++;
+        }
+    }
+
     private static void ValidateJson(int index, SaveStickerPayload sticker, List<string> errors)
     {
         if (sticker.Layers is JsonElement layers)
@@ -442,6 +479,10 @@ public class PackService : IPackService
             else if (layers.GetRawText().Length > ValidationLimits.LayersMaxJsonLength)
             {
                 errors.Add(string.Format(ValidationMessages.Packs.LayersTooLarge, index, ValidationLimits.LayersMaxJsonLength));
+            }
+            else
+            {
+                ValidateLayerIds(index, layers, errors);
             }
         }
 
