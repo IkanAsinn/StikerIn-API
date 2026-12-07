@@ -9,9 +9,15 @@ public static class LayerJsonProperties
     public const string FileId = "fileId";
     public const string MaskFileId = "maskFileId";
 
+    /// <summary>
+    /// An imported font (.ttf/.otf) used by a text layer.
+    /// </summary>
+    public const string FontFileId = "fontFileId";
+
     public static readonly IReadOnlyList<string> FileIdProperties = new List<string>
     {
         FileId,
-        MaskFileId
+        MaskFileId,
+        FontFileId
     };
 }

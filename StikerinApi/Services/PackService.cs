@@ -261,7 +261,7 @@ public class PackService : IPackService
     }
 
     /// <summary>
-    /// Reads fileId and maskFileId (UUID strings) of every layer object. Other layer content is not inspected.
+    /// Reads fileId, maskFileId and fontFileId (UUID strings) of every layer object. Other layer content is not inspected.
     /// </summary>
     private static void AddLayerFileIds(HashSet<Guid> fileIds, string layersJson)
     {

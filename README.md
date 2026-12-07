@@ -250,6 +250,8 @@ the commit SHA, so traces and logs can be matched to a build.
   `GET /api/v1/packs/{id}`, keep the server copy, and save the local one as a new pack marked "(konflik)".
 - The sticker list in `PUT` is the **whole** list, in order. Stickers left out are removed.
 - `layers` (JSON array), `effect` and `sourceOptions` (JSON objects or null) are stored as the app sends them.
+  Files inside `layers` are referenced by `fileId` / `maskFileId` (image layers) and `fontFileId` (an imported
+  font of a text layer); they are checked like the other file references and kept by the cleanup.
   `sourceOptions` holds how the app reads the source, e.g. `{"fps":15,"crop":{"zoom":1,"offsetX":0,"offsetY":0}}`
   for a GIF or video.
 - **Sync**: call `GET /api/v1/packs` without `since` on a new phone, then always pass the `nextSince` of the
