@@ -6,7 +6,7 @@ namespace StikerinApi.Models.Constants;
 public static class ConfigurationSections
 {
     public const string Database = "Database";
-    public const string Jwt = "Jwt";
+    public const string Auth = "Auth";
+    public const string Quota = "Quota";
     public const string OpenTelemetry = "OpenTelemetry";
-    public const string IdentitySeed = "IdentitySeed";
 }

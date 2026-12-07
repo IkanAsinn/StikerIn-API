@@ -1,21 +1,16 @@
-using System.Text;
 using Dapper;
-using StikerinApi.Data;
 using StikerinApi.Extensions;
 using StikerinApi.Helpers;
 using StikerinApi.Interfaces.Repositories;
 using StikerinApi.Interfaces.Services;
 using StikerinApi.Middlewares;
 using StikerinApi.Models.Constants;
-using StikerinApi.Models.Entities;
 using StikerinApi.Models.Options;
 using StikerinApi.Models.Responses;
 using StikerinApi.Repositories;
 using StikerinApi.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
@@ -50,8 +45,14 @@ builder.Services
     .ValidateOnStart();
 
 builder.Services
-    .AddOptions<JwtOptions>()
-    .BindConfiguration(ConfigurationSections.Jwt)
+    .AddOptions<AuthOptions>()
+    .BindConfiguration(ConfigurationSections.Auth)
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+builder.Services
+    .AddOptions<QuotaOptions>()
+    .BindConfiguration(ConfigurationSections.Quota)
     .ValidateDataAnnotations()
     .ValidateOnStart();
 
@@ -61,15 +62,11 @@ builder.Services
     .ValidateDataAnnotations()
     .ValidateOnStart();
 
-builder.Services
-    .AddOptions<IdentitySeedOptions>()
-    .BindConfiguration(ConfigurationSections.IdentitySeed);
-
 // ---------------------------------------------------------------------------
 // Database (PostgreSQL)
 // ---------------------------------------------------------------------------
 
-// One shared data source (connection pool) for Dapper repositories and EF Core Identity.
+// One shared data source (connection pool) for the Dapper repositories.
 builder.Services.AddSingleton<NpgsqlDataSource>(serviceProvider =>
 {
     DatabaseOptions databaseOptions = serviceProvider.GetRequiredService<IOptions<DatabaseOptions>>().Value;
@@ -81,38 +78,8 @@ builder.Services.AddSingleton<NpgsqlDataSource>(serviceProvider =>
     return dataSourceBuilder.Build();
 });
 
-builder.Services.AddDbContext<ApplicationDbContext>((serviceProvider, options) =>
-{
-    NpgsqlDataSource dataSource = serviceProvider.GetRequiredService<NpgsqlDataSource>();
-
-    options.UseNpgsql(dataSource);
-});
-
 // ---------------------------------------------------------------------------
-// Identity (EF Core Identity, no cookies — JWT only)
-// ---------------------------------------------------------------------------
-
-builder.Services
-    .AddIdentityCore<ApplicationUser>(options =>
-    {
-        options.User.RequireUniqueEmail = true;
-
-        options.Password.RequiredLength = 8;
-        options.Password.RequireDigit = true;
-        options.Password.RequireLowercase = true;
-        options.Password.RequireUppercase = true;
-        options.Password.RequireNonAlphanumeric = true;
-
-        options.Lockout.MaxFailedAccessAttempts = 5;
-        options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
-    })
-    .AddRoles<ApplicationRole>()
-    .AddEntityFrameworkStores<ApplicationDbContext>()
-    .AddSignInManager()
-    .AddDefaultTokenProviders();
-
-// ---------------------------------------------------------------------------
-// Authentication (JWT) & Authorization (RBAC — roles only)
+// Authentication (JWT issued by Authentik) & Authorization (RBAC — roles only)
 // ---------------------------------------------------------------------------
 
 builder.Services
@@ -121,25 +88,27 @@ builder.Services
 
 builder.Services
     .AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
-    .Configure<IOptions<JwtOptions>>((bearerOptions, jwtOptions) =>
+    .Configure<IOptions<AuthOptions>>((bearerOptions, authOptions) =>
     {
-        JwtOptions jwt = jwtOptions.Value;
+        AuthOptions auth = authOptions.Value;
 
-        // Keep the claim names exactly as written in the token ("sub", "role", ...).
+        // Signing keys and the issuer come from Authentik's OpenID Connect discovery document.
+        bearerOptions.Authority = auth.Authority;
+        bearerOptions.Audience = auth.Audience;
+        bearerOptions.RequireHttpsMetadata = auth.RequireHttpsMetadata;
+
+        // Keep the claim names exactly as written in the token ("sub", "roles", ...).
         bearerOptions.MapInboundClaims = false;
 
         bearerOptions.TokenValidationParameters = new TokenValidationParameters
         {
             ValidateIssuer = true,
-            ValidIssuer = jwt.Issuer,
             ValidateAudience = true,
-            ValidAudience = jwt.Audience,
             ValidateIssuerSigningKey = true,
-            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwt.SigningKey)),
             ValidateLifetime = true,
             ClockSkew = TimeSpan.FromSeconds(30),
-            NameClaimType = JwtRegisteredClaimNames.Email,
-            RoleClaimType = CustomClaimTypes.Role
+            NameClaimType = JwtRegisteredClaimNames.Sub,
+            RoleClaimType = CustomClaimTypes.Roles
         };
 
         // Return the standard ApiResponse envelope for 401 and 403.
@@ -286,14 +255,13 @@ if (builder.Environment.IsDevelopment())
 // Repositories
 // ---------------------------------------------------------------------------
 
-builder.Services.AddScoped<IProductRepository, ProductRepository>();
+builder.Services.AddScoped<IUserRepository, UserRepository>();
 
 // ---------------------------------------------------------------------------
 // Services
 // ---------------------------------------------------------------------------
 
-builder.Services.AddScoped<IIdentityService, IdentityService>();
-builder.Services.AddScoped<IProductService, ProductService>();
+builder.Services.AddScoped<IUserService, UserService>();
 
 // ---------------------------------------------------------------------------
 // HTTP pipeline
@@ -319,13 +287,10 @@ if (app.Environment.IsDevelopment())
 app.UseAuthentication();
 app.UseAuthorization();
 
+// After authorization, so only requests that passed the role check create a local user.
+app.UseMiddleware<CurrentUserMiddleware>();
+
 app.MapControllers();
 app.MapHealthChecks("/health");
-
-// Design-time tools (dotnet ef) build the host too; never touch the database from them.
-if (!EF.IsDesignTime)
-{
-    await app.InitializeDatabaseAsync();
-}
 
 await app.RunAsync();

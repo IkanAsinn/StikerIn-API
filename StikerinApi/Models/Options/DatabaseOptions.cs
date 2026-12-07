@@ -9,9 +9,4 @@ public class DatabaseOptions
 {
     [Required]
     public string ConnectionString { get; set; } = string.Empty;
-
-    /// <summary>
-    /// When true, EF Core Identity migrations are applied at startup.
-    /// </summary>
-    public bool ApplyMigrationsOnStartup { get; set; }
 }

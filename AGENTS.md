@@ -7,9 +7,10 @@ If a request conflicts with a rule, point out the conflict before you write code
 
 - .NET 10 Web API, controllers (MVC-style), C# with nullable reference types
 - PostgreSQL 18+ (required for the built-in `uuidv7()`)
-- Dapper + stored procedures for application data
-- EF Core Identity for users and roles, used **only** for identity
-- JWT bearer authentication, role-based authorization (RBAC)
+- Dapper + stored procedures for **all** data (no EF Core)
+- Authentik (OpenID Connect) signs users in and issues the access tokens. The API only validates them
+  (JWT bearer) and applies role-based authorization (RBAC). It stores no passwords and issues no tokens.
+- SeaweedFS (S3 API) for files. It runs as its own container, not in this repository's `docker-compose.yml`.
 - OpenTelemetry traces, metrics and logs, exported over OTLP
 
 ## Project structure
@@ -20,7 +21,7 @@ StikerinApi/
 ├── Interfaces/
 │   ├── Services/           I*Service interfaces
 │   └── Repositories/       I*Repository interfaces
-├── Services/               Business logic. IdentityService holds ALL identity logic.
+├── Services/               Business logic. UserService holds ALL user logic.
 ├── Repositories/           Database calls only (Dapper + stored procedures).
 ├── Extensions/             Extension methods, only the ones actually needed.
 ├── Helpers/                Small static helpers reused across several files.
@@ -33,11 +34,9 @@ StikerinApi/
 │   ├── Payloads/           Request models (data coming into the API), grouped by feature.
 │   ├── Responses/          Response models (data returned by the API), grouped by feature.
 │   ├── Options/            Strongly typed configuration classes (IOptions<T>).
-│   └── Entities/           Database models (Dapper rows and Identity entities).
+│   └── Entities/           Database models (Dapper rows).
 ├── Data/
-│   ├── ApplicationDbContext.cs   EF Core Identity context only
-│   ├── Migrations/               EF Core Identity migrations (generated)
-│   └── Scripts/                  SQL for tables and stored procedures (numbered, run in order)
+│   └── Scripts/            SQL for tables and stored procedures (numbered, run in order)
 └── Program.cs              All DI registration and the HTTP pipeline.
 ```
 
@@ -79,12 +78,12 @@ Request flow: `Controller → IService → Service → IRepository → Repositor
 - Services throw the exceptions in `Models/Exceptions`: `NotFoundException`, `ConflictException`, `BadRequestException`, `UnauthorizedException` and `ForbiddenException`. Never return error codes or null to signal an error.
 - Services return **Response** models, never entities.
 - Use `TimeProvider` for the current time. Never use `DateTime.UtcNow` directly.
-- **`IdentityService` is the only class allowed to use `UserManager`, `RoleManager`, `SignInManager`** or create JWTs. Put any new identity, auth, user or role logic there.
+- **`UserService` holds all user logic**, including linking the token's `sub` claim to a local user. The API never creates tokens, stores passwords or manages roles; those live in Authentik.
 
 ### 3. Repositories
 
 - Repositories make database calls and nothing else. **No business logic** and no exceptions for business cases. Return `null`, an empty list or affected rows.
-- Use **Dapper** and **stored procedures only**. No inline SQL, no EF Core for application data.
+- Use **Dapper** and **stored procedures only**. No inline SQL and no EF Core.
 - Take stored procedure names from `Models/Constants/StoredProcedures.cs`.
 - **Parameter names are written as string literals** at the `parameters.Add(...)` call, e.g. `"p_id"` or `"p_utc_created_date"`. This is the only exception to the no-hardcoded-strings rule (rule 7). They must match the `p_` parameter names in the SQL script exactly.
 - Always pass parameters with `DynamicParameters` and give an explicit `DbType`:
@@ -130,15 +129,14 @@ Request flow: `Controller → IService → Service → IRepository → Repositor
 
   The `_id` suffix marks a column that holds a uuid reference to another row, here the user.
 
-  - Dapper entities inherit `AuditableEntity`. Identity entities must inherit Identity base classes, so they declare the four properties themselves.
+  - Entities inherit `AuditableEntity`.
   - Dates are always UTC from `TimeProvider`, and the property names start with `Utc`. Never name them `CreatedAt`/`UpdatedAt`.
-  - `CreatedById`/`UpdatedById` hold the acting user's id. The controller passes `User.GetUserId()` to the service as `currentUserId`. Operations with no user, such as seeding or background jobs, use `AuditConstants.SystemUserId`.
+  - `CreatedById`/`UpdatedById` hold the acting user's id. The controller passes `User.GetUserId()` to the service as `currentUserId`. Operations with no user, such as background jobs, use `AuditConstants.SystemUserId`. A user's own row in `public.users` is created by that user on first sign-in, so its `created_by_id` is its own id.
   - Update stored procedures set only `updated_by_id`/`utc_updated_date` and never change `created_by_id`/`utc_created_date`.
   - Response models expose all four fields.
 - **Every uuid is UUIDv7.** No exceptions:
   - In C#, generate ids with `Guid.CreateVersion7()`, and set the id in the service before saving. **`Guid.NewGuid()` (UUIDv4) is banned.** `BannedSymbols.txt` reports it as warning RS0030, which breaks the zero-warnings rule.
   - In SQL, every uuid primary key has `DEFAULT uuidv7()`, e.g. `id uuid PRIMARY KEY DEFAULT uuidv7()`. Never use `gen_random_uuid()`.
-  - In EF Core (Identity), configure keys with `.HasDefaultValueSql(DatabaseFunctions.UuidV7)`.
 - **Payloads** (`Models/Payloads/<Feature>`): request bodies, named `<Action><Feature>Payload`. Validate them with DataAnnotations, using `ValidationMessages` and `ValidationLimits` constants.
 - **Responses** (`Models/Responses/<Feature>`): returned data, named `<Feature>Response`. **Every endpoint returns `ApiResponse` or `ApiResponse<T>`**, including errors, 401 and 403 responses, and validation failures.
 - **Options** (`Models/Options`): one class per configuration section. Section names go in `ConfigurationSections`.
@@ -160,7 +158,7 @@ Request flow: `Controller → IService → Service → IRepository → Repositor
   - **Database parameter names** (`DynamicParameters.Add("p_id", ...)`) are hardcoded at the call site. Stored procedure *names* still go in `StoredProcedures.cs`.
   - **Routes** are hardcoded where they are declared: controller attributes (`[Route("api/v1/products")]`, `[HttpGet("{id:guid}")]`) and endpoint mappings in `Program.cs` (`"/health"`, `"swagger"`). There is no route constants class.
   - **Log message templates** may be written inline at the `_logger.LogXxx(...)` call, e.g. `_logger.LogInformation("Order {OrderId} shipped", order.Id)`. Always use named placeholders and never string interpolation (`$"..."`), so the values stay structured. There is no log message constants class.
-  - `appsettings*.json`, SQL scripts, generated migrations and `string.Empty`.
+  - `appsettings*.json`, SQL scripts and `string.Empty`.
 
 ### 8. Configuration
 
@@ -176,7 +174,7 @@ Request flow: `Controller → IService → Service → IRepository → Repositor
 ### 9. Dependency injection
 
 - **All DI registration happens in `Program.cs`.** Do not add `AddXyz()` service-collection extension methods.
-- Keep `Program.cs` grouped in this order, with the existing section comments: global data access settings, Options, Database, Identity, Authentication & Authorization, OpenTelemetry, API, **Repositories**, **Services**, HTTP pipeline.
+- Keep `Program.cs` grouped in this order, with the existing section comments: global data access settings, Options, Database, Authentication & Authorization, OpenTelemetry, API, **Repositories**, **Services**, HTTP pipeline.
 - Register repositories and services as `AddScoped<IInterface, Implementation>()` in their own section.
 
 ### 10. Interfaces
@@ -186,11 +184,18 @@ Request flow: `Controller → IService → Service → IRepository → Repositor
 
 ### 11. Authentication and authorization (RBAC)
 
-- Authentication is JWT bearer, and tokens are issued by `IdentityService`.
+- Authentication is JWT bearer. Tokens are issued by **Authentik**; the API validates them against
+  `AuthOptions.Authority` (signing keys from the OpenID Connect discovery document) and `AuthOptions.Audience`.
+  **Never add login, registration, password or token-issuing endpoints.**
 - Authorization is **role based only**: `[Authorize(Roles = Roles.Admin)]` or `[Authorize(Roles = Roles.AdminOrUser)]`.
+- Roles come from the token's `roles` claim, written by the `stikerin-roles` scope mapping in Authentik
+  (see README.md). The API does not store roles.
 - **Do not add permission-based or claims-based policies.** Do not add custom `IAuthorizationHandler`s for permissions.
-- Define new roles in `Models/Constants/Roles.cs` and add them to `Roles.All` so they get seeded.
-- Read the current user id with `User.GetUserId()` from `ClaimsPrincipalExtensions`.
+- Define new roles in `Models/Constants/Roles.cs`, and hand them out in the Authentik scope mapping.
+- `CurrentUserMiddleware` runs after authorization. It links the `sub` claim to a row in `public.users`
+  (creating it on first sign-in) and adds the local id as a claim.
+- Read the current user id with `User.GetUserId()` from `ClaimsPrincipalExtensions`. This is the local
+  `users.id`, **not** the Authentik `sub`. Use it for every `user_id`, `created_by_id` and `updated_by_id`.
 
 ### 12. Extensions and helpers
 
@@ -279,10 +284,8 @@ public async Task<ProductResponse> GetByIdAsync(Guid id, CancellationToken cance
 
 ```bash
 docker compose up -d                                   # PostgreSQL + Aspire dashboard (OTLP)
-dotnet run --project StikerinApi                         # run the API
-dotnet build StikerinApi.slnx -warnaserror               # same check CI runs; must pass
-dotnet tool restore                                    # installs dotnet-ef locally
-dotnet ef migrations add <Name> --project StikerinApi -o Data/Migrations   # Identity schema changes only
+dotnet run --project StikerinApi                       # run the API
+dotnet build StikerinApi.slnx -warnaserror             # same check CI runs; must pass
 ```
 
 ## Deployment
@@ -305,7 +308,7 @@ dotnet ef migrations add <Name> --project StikerinApi -o Data/Migrations   # Ide
 - [ ] All uuids are v7: `Guid.CreateVersion7()` in C#, `DEFAULT uuidv7()` in SQL, and no `Guid.NewGuid()` or `gen_random_uuid()`
 - [ ] No `IConfiguration` injection; options go through `IOptions<T>`
 - [ ] Database access goes through Dapper + stored procedures + `DynamicParameters`, with the SP name in `StoredProcedures.cs`
-- [ ] Identity logic is only in `IdentityService`
+- [ ] User logic is only in `UserService`; no login, password or token-issuing code
 - [ ] Every public service and repository method uses `_logger.BeginMethodLog()` and calls `LogSuccess()` before returning (no try/catch for logging), and logs no confidential data, payloads or list contents
 - [ ] Only role-based `[Authorize(Roles = ...)]`, no permissions
 - [ ] New services and repositories are registered in the right `Program.cs` section

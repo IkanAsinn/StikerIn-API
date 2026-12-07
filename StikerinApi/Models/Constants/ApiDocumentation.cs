@@ -13,5 +13,5 @@ public static class ApiDocumentation
     public const string BearerSchemeName = "Bearer";
     public const string BearerScheme = "bearer";
     public const string BearerFormat = "JWT";
-    public const string BearerDescription = "Paste the accessToken returned by POST /api/v1/auth/login.";
+    public const string BearerDescription = "Paste an access token issued by Authentik for the Stikerin provider.";
 }

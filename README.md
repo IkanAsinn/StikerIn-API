@@ -1,10 +1,15 @@
-# StikerinApi Template
+# StikerinApi
 
-.NET 10 Web API template with these pieces:
+Backup and sync API for **Stikerin**, the Android WhatsApp sticker app. Packs are edited on the phone;
+this API only keeps a copy of their metadata so they can be restored on a new phone. Big files (sources,
+masks, fonts) go straight from the phone to SeaweedFS through presigned URLs.
+
+Built from [DotNetApi-Template](https://github.com/IkanAsinn/DotNetApi-Template):
 
 - Controllers → Services → Repositories, with all exception handling in `BaseController`
-- PostgreSQL **18+** with **Dapper + stored procedures** for application data, and **UUIDv7** for every id
-- **EF Core Identity + JWT** for authentication, and **role-based** authorization (RBAC)
+- PostgreSQL **18+** with **Dapper + stored procedures**, and **UUIDv7** for every id
+- **Authentik** signs users in (OpenID Connect, PKCE on the phone). The API only validates its JWTs and
+  applies **role-based** authorization (RBAC). No passwords or tokens are handled here.
 - **OpenTelemetry** traces, metrics and logs exported over **OTLP**
 - Strongly typed configuration through `IOptions<T>`
 
@@ -16,59 +21,93 @@ The coding rules are in [AGENTS.md](AGENTS.md). [CLAUDE.md](CLAUDE.md) imports t
 # 1. Start PostgreSQL and the Aspire dashboard (an OTLP receiver with a UI)
 docker compose up -d
 
-# 2. Restore local tools (dotnet-ef)
-dotnet tool restore
-
-# 3. Store the development secrets (once per machine, see "Secrets" below)
+# 2. Store the development settings (once per machine, see "Secrets" below)
 dotnet user-secrets set "Database:ConnectionString" "Host=localhost;Port=5432;Database=stikerin;Username=postgres;Password=postgres" --project StikerinApi
-dotnet user-secrets set "Jwt:SigningKey" "<at least 32 random characters>" --project StikerinApi
-dotnet user-secrets set "IdentitySeed:AdminPassword" "Admin123!" --project StikerinApi
+dotnet user-secrets set "Auth:Authority" "https://<auth-domain>/application/o/stikerin/" --project StikerinApi
+dotnet user-secrets set "Auth:Audience" "<client id of the Authentik provider>" --project StikerinApi
 
-# 4. Run the API (Development applies Identity migrations and seeds roles plus an admin user)
+# 3. Run the API
 dotnet run --project StikerinApi
 ```
 
 - API: http://localhost:5208
-- Swagger UI (Development only): http://localhost:5208/swagger. Log in, then click **Authorize** and paste the `accessToken`.
+- Swagger UI (Development only): http://localhost:5208/swagger. Click **Authorize** and paste an Authentik access token.
 - OpenAPI document (Development only): http://localhost:5208/openapi/v1.json
 - Health: http://localhost:5208/health
 - Telemetry UI: http://localhost:18888
 - Sample requests: `StikerinApi/StikerinApi.http`
 
-Development seed admin: `admin@stikerin.local` (email in `appsettings.Development.json`, password in user secrets).
+SeaweedFS is **not** part of `docker-compose.yml`. It runs as its own container.
 
 > The SQL in `StikerinApi/Data/Scripts` runs automatically only the **first** time the Postgres
-> container creates its volume. If you use another PostgreSQL server, run those scripts manually in order.
+> container creates its volume. After adding a script, run it by hand or recreate the volume
+> (`docker compose down -v && docker compose up -d`).
+
+## Authentik setup
+
+1. **Scope mapping** (Customization → Property Mappings → Create → Scope Mapping):
+   - Name: `Stikerin roles`, Scope name: `stikerin-roles`
+   - Expression:
+
+     ```python
+     roles = ["User"]
+     if ak_is_group_member(request.user, name="Stikerin Admins"):
+         roles.append("Admin")
+     return {"roles": roles}
+     ```
+
+   Every signed-in user gets `User`; members of the `Stikerin Admins` group also get `Admin`.
+   Role names must match `Models/Constants/Roles.cs`.
+2. **Provider** (Applications → Providers → Create → OAuth2/OpenID Provider):
+   - Client type: **Public** (the phone cannot keep a secret; it uses PKCE)
+   - Redirect URI (strict): `id.stikerin:/oauth2redirect`
+   - Signing key: pick a certificate, so tokens are signed with RS256 and can be checked through the JWKS endpoint
+   - Scopes: the defaults (`openid`, `profile`, `email`, `offline_access`) plus `stikerin-roles`
+3. **Application**: create one with slug `stikerin` and link it to the provider.
+   The issuer is then `https://<auth-domain>/application/o/stikerin/`.
+4. Configure the API: `Auth:Authority` = the issuer above, `Auth:Audience` = the provider's **Client ID**.
+
+The phone must ask for the `stikerin-roles` scope. Without the `roles` claim every request gets **403**.
+
+### Getting a token for testing
+
+Sign in from the app, or use any OAuth2 client that supports authorization code + PKCE. For Postman, add
+`https://oauth.pstmn.io/v1/callback` as an extra redirect URI on the provider and use Postman's OAuth 2.0
+helper with the scopes `openid profile stikerin-roles`. Decode the access token (e.g. on jwt.io) and check
+that `aud` is the client id and that `roles` is present.
 
 ## Database layout
 
-| Schema     | Owner                    | Access                                   |
-|------------|--------------------------|------------------------------------------|
-| `identity` | EF Core Identity         | `IdentityService` via `UserManager` etc. |
-| `public`   | Application (`products`) | Repositories via Dapper + `sp_*` functions |
+| Schema   | Owner       | Access                                       |
+|----------|-------------|----------------------------------------------|
+| `public` | Application | Repositories via Dapper + `sp_*` functions   |
 
 PostgreSQL procedures cannot return result sets, so the "stored procedures" are PostgreSQL **functions**.
 Npgsql's `EnableStoredProcedureCompatMode` switch lets Dapper call them with `CommandType.StoredProcedure`.
 
+`public.users` links the token's `sub` claim to a local `id` and holds the storage quota. The row is created
+on the user's first request, by `CurrentUserMiddleware`. All other tables refer to `users.id`, never to `sub`.
+
 ## Configuration
 
-| Section          | Class                  | Notes                                                   |
-|------------------|------------------------|---------------------------------------------------------|
-| `Database`       | `DatabaseOptions`      | `ConnectionString`, `ApplyMigrationsOnStartup`          |
-| `Jwt`            | `JwtOptions`           | `Issuer`, `Audience`, `SigningKey` (32+ chars), expiry  |
-| `OpenTelemetry`  | `OpenTelemetryOptions` | OTLP gRPC `Endpoint` (traces, metrics, logs)            |
-| `IdentitySeed`   | `IdentitySeedOptions`  | Optional admin user to seed                             |
+| Section         | Class                  | Notes                                                       |
+|-----------------|------------------------|-------------------------------------------------------------|
+| `Database`      | `DatabaseOptions`      | `ConnectionString`                                          |
+| `Auth`          | `AuthOptions`          | `Authority` (Authentik issuer), `Audience` (client id), `RequireHttpsMetadata` |
+| `Quota`         | `QuotaOptions`         | `DefaultQuotaBytes` for new users (default 200 MB)          |
+| `OpenTelemetry` | `OpenTelemetryOptions` | OTLP gRPC `Endpoint` (traces, metrics, logs)                |
 
 ## Secrets
 
 Secrets are never stored in `appsettings*.json`. They are left empty there, and options validation
-(`ValidateOnStart`) stops the app at startup if one is missing.
+(`ValidateOnStart`) stops the app at startup if one is missing. `Auth:Authority` and `Auth:Audience` are
+not secret, but they differ per environment, so they are set the same way.
 
-| Secret                         | Required                    |
-|--------------------------------|-----------------------------|
-| `Database:ConnectionString`     | yes                         |
-| `Jwt:SigningKey`               | yes (32+ characters)        |
-| `IdentitySeed:AdminPassword`   | only to seed the admin user |
+| Setting                      | Required |
+|------------------------------|----------|
+| `Database:ConnectionString`  | yes      |
+| `Auth:Authority`             | yes      |
+| `Auth:Audience`              | yes      |
 
 **Development: user secrets.** The project has a `UserSecretsId`, and ASP.NET Core loads user secrets
 automatically when `ASPNETCORE_ENVIRONMENT=Development`. They are stored outside the repository, in
@@ -77,27 +116,23 @@ on Linux and macOS.
 
 ```bash
 dotnet user-secrets list --project StikerinApi
-dotnet user-secrets set "Jwt:SigningKey" "<value>" --project StikerinApi
-dotnet user-secrets remove "Jwt:SigningKey" --project StikerinApi
+dotnet user-secrets set "Auth:Audience" "<value>" --project StikerinApi
+dotnet user-secrets remove "Auth:Audience" --project StikerinApi
 ```
 
 **Other environments: environment variables** (or your platform's secret store). Use `__` as the section separator:
 
 ```bash
 Database__ConnectionString="Host=...;Database=...;Username=...;Password=..."
-Jwt__SigningKey="<at least 32 random characters>"
-IdentitySeed__AdminPassword="<strong password>"
+Auth__Authority="https://<auth-domain>/application/o/stikerin/"
+Auth__Audience="<client id>"
 OpenTelemetry__Endpoint="http://otel-collector:4317"
 ```
 
-> When you create a new project from this template, give it its own `UserSecretsId`. Otherwise every
-> copy on the same machine shares one secret store. Delete the `<UserSecretsId>` line from
-> `StikerinApi.csproj` and run `dotnet user-secrets init --project StikerinApi`.
-
 ## Deployment (Dokploy)
 
-The pipeline is the same as Xpense-API: GitHub Actions builds the image, pushes it to GHCR and tells
-Dokploy which image to run. Dokploy never builds anything.
+GitHub Actions builds the image, pushes it to GHCR and tells Dokploy which image to run. Dokploy never
+builds anything.
 
 `.github/workflows/build-deploy.yml` runs on every push to `main`, or manually:
 
@@ -122,43 +157,28 @@ Dokploy which image to run. Dokploy never builds anything.
 
 ```bash
 Database__ConnectionString=Host=...;Port=5432;Database=...;Username=...;Password=...
-Database__ApplyMigrationsOnStartup=true      # applies the EF Core Identity migrations on start
-Jwt__SigningKey=<at least 32 random characters>
+Auth__Authority=https://<auth-domain>/application/o/stikerin/
+Auth__Audience=<client id>
 OpenTelemetry__Endpoint=http://<otel-collector>:4317
-IdentitySeed__AdminEmail=<admin email>        # optional: seeds the first admin
-IdentitySeed__AdminPassword=<strong password> # optional
 ```
 
 **Dokploy application → Domains**: route the domain to container port **8080**.
 
 **Database**: PostgreSQL **18+** (for `uuidv7()`). Run the scripts in `StikerinApi/Data/Scripts` in order
-on the production database before the first deploy, and again whenever a new script is added. Only the
-Identity tables are created by migrations.
+on the production database before the first deploy, and again whenever a new script is added.
 
 The image's `GIT_COMMIT` environment variable and the OpenTelemetry `service.version` attribute both hold
 the commit SHA, so traces and logs can be matched to a build.
 
 ## Endpoints
 
-| Method | Route                                  | Roles        |
-|--------|----------------------------------------|--------------|
-| POST   | `/api/v1/auth/register`                | anonymous    |
-| POST   | `/api/v1/auth/login`                   | anonymous    |
-| GET    | `/api/v1/auth/me`                      | Admin, User  |
-| GET    | `/api/v1/users`                        | Admin        |
-| GET    | `/api/v1/users/{id}`                   | Admin        |
-| GET    | `/api/v1/users/roles`                  | Admin        |
-| POST   | `/api/v1/users/{id}/roles`             | Admin        |
-| DELETE | `/api/v1/users/{id}/roles/{roleName}`  | Admin        |
-| GET    | `/api/v1/products`                     | Admin, User  |
-| GET    | `/api/v1/products/{id}`                | Admin, User  |
-| POST   | `/api/v1/products`                     | Admin        |
-| PUT    | `/api/v1/products/{id}`                | Admin        |
-| DELETE | `/api/v1/products/{id}`                | Admin        |
+| Method | Route               | Roles       | Purpose                                  |
+|--------|---------------------|-------------|------------------------------------------|
+| GET    | `/api/v1/users/me`  | Admin, User | Current user, roles and remaining quota  |
 
 Every response, including errors, uses the same envelope (`ApiResponse` / `ApiResponse<T>`):
 
 ```json
-{ "success": true, "message": "Product retrieved successfully.", "errors": [], "traceId": null, "data": { "id": "..." } }
-{ "success": false, "message": "Product with id '...' was not found.", "errors": [], "traceId": "4bf92f3577b34da6a3ce929d0e0e4736" }
+{ "success": true, "message": "Current user retrieved successfully.", "errors": [], "traceId": null, "data": { "id": "..." } }
+{ "success": false, "message": "You are not authorized to access this resource.", "errors": [], "traceId": "4bf92f3577b34da6a3ce929d0e0e4736" }
 ```

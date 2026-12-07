@@ -1,0 +1,79 @@
+using System.Data;
+using Dapper;
+using StikerinApi.Extensions;
+using StikerinApi.Interfaces.Repositories;
+using StikerinApi.Logging;
+using StikerinApi.Models.Constants;
+using StikerinApi.Models.Entities;
+using Npgsql;
+
+namespace StikerinApi.Repositories;
+
+/// <summary>
+/// User data access through Dapper and stored procedures only.
+/// Business rules belong in UserService, never here.
+/// </summary>
+public class UserRepository : IUserRepository
+{
+    private readonly NpgsqlDataSource _dataSource;
+    private readonly ILogger<UserRepository> _logger;
+
+    public UserRepository(NpgsqlDataSource dataSource, ILogger<UserRepository> logger)
+    {
+        _dataSource = dataSource;
+        _logger = logger;
+    }
+
+    public async Task<User?> GetBySubjectAsync(string subject, CancellationToken cancellationToken)
+    {
+        using MethodLogScope methodLog = _logger.BeginMethodLog();
+
+        DynamicParameters parameters = new DynamicParameters();
+        parameters.Add("p_subject", subject, DbType.String);
+
+        await using NpgsqlConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+
+        CommandDefinition command = new CommandDefinition(
+            commandText: StoredProcedures.Users.GetBySubject,
+            parameters: parameters,
+            commandType: CommandType.StoredProcedure,
+            cancellationToken: cancellationToken);
+
+        User? user = await connection.QuerySingleOrDefaultAsync<User>(command);
+
+        bool isFound = user is not null;
+        methodLog.LogParameter(nameof(isFound), isFound);
+        methodLog.LogSuccess();
+
+        return user;
+    }
+
+    public async Task<User> CreateIfMissingAsync(User user, CancellationToken cancellationToken)
+    {
+        using MethodLogScope methodLog = _logger.BeginMethodLog();
+        methodLog.LogParameter(nameof(user.Id), user.Id);
+
+        DynamicParameters parameters = new DynamicParameters();
+        parameters.Add("p_id", user.Id, DbType.Guid);
+        parameters.Add("p_subject", user.Subject, DbType.String);
+        parameters.Add("p_quota_bytes", user.QuotaBytes, DbType.Int64);
+        parameters.Add("p_created_by_id", user.CreatedById, DbType.Guid);
+        parameters.Add("p_utc_created_date", user.UtcCreatedDate, DbType.DateTimeOffset);
+
+        await using NpgsqlConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+
+        CommandDefinition command = new CommandDefinition(
+            commandText: StoredProcedures.Users.CreateIfMissing,
+            parameters: parameters,
+            commandType: CommandType.StoredProcedure,
+            cancellationToken: cancellationToken);
+
+        User storedUser = await connection.QuerySingleAsync<User>(command);
+
+        bool isCreated = storedUser.Id == user.Id;
+        methodLog.LogParameter(nameof(isCreated), isCreated);
+        methodLog.LogSuccess();
+
+        return storedUser;
+    }
+}

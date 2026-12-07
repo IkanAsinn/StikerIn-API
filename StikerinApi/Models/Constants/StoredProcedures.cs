@@ -7,13 +7,9 @@ namespace StikerinApi.Models.Constants;
 /// </summary>
 public static class StoredProcedures
 {
-    public static class Products
+    public static class Users
     {
-        public const string GetAll = "public.sp_products_get_all";
-        public const string GetById = "public.sp_products_get_by_id";
-        public const string GetByName = "public.sp_products_get_by_name";
-        public const string Create = "public.sp_products_create";
-        public const string Update = "public.sp_products_update";
-        public const string Delete = "public.sp_products_delete";
+        public const string GetBySubject = "public.sp_users_get_by_subject";
+        public const string CreateIfMissing = "public.sp_users_create_if_missing";
     }
 }
