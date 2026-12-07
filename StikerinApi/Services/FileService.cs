@@ -62,10 +62,17 @@ public class FileService : IFileService
 
         if (existingFile is not null && existingFile.Status == FileStatuses.Confirmed)
         {
-            methodLog.LogParameter(nameof(existingFile.Id), existingFile.Id);
+            // The phone is about to use these bytes again: restart the cleanup grace period so the file
+            // is not removed as unreferenced before the pack that uses it is saved.
+            existingFile.UpdatedById = currentUserId;
+            existingFile.UtcUpdatedDate = _timeProvider.GetUtcNow().UtcDateTime;
+
+            StoredFile touchedFile = await _fileRepository.TouchAsync(existingFile, cancellationToken) ?? existingFile;
+
+            methodLog.LogParameter(nameof(touchedFile.Id), touchedFile.Id);
             methodLog.LogSuccess();
 
-            return FileMapper.ToUploadResponse(existingFile, true, null, null);
+            return FileMapper.ToUploadResponse(touchedFile, true, null, null);
         }
 
         await EnsureQuotaHasRoomAsync(currentUserId, requestedFile.SizeBytes, cancellationToken);

@@ -73,6 +73,30 @@ public class UserRepository : IUserRepository
         return user;
     }
 
+    public async Task<int> DeleteAsync(Guid id, CancellationToken cancellationToken)
+    {
+        using MethodLogScope methodLog = _logger.BeginMethodLog();
+        methodLog.LogParameter(nameof(id), id);
+
+        DynamicParameters parameters = new DynamicParameters();
+        parameters.Add("p_id", id, DbType.Guid);
+
+        await using NpgsqlConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+
+        CommandDefinition command = new CommandDefinition(
+            commandText: StoredProcedures.Users.Delete,
+            parameters: parameters,
+            commandType: CommandType.StoredProcedure,
+            cancellationToken: cancellationToken);
+
+        int deletedRows = await connection.ExecuteScalarAsync<int>(command);
+
+        methodLog.LogParameter(nameof(deletedRows), deletedRows);
+        methodLog.LogSuccess();
+
+        return deletedRows;
+    }
+
     public async Task<User> CreateIfMissingAsync(User user, CancellationToken cancellationToken)
     {
         using MethodLogScope methodLog = _logger.BeginMethodLog();

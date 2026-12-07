@@ -8,6 +8,7 @@ public static class ResponseMessages
     public static class Users
     {
         public const string CurrentUserRetrieved = "Current user retrieved successfully.";
+        public const string CurrentUserDeleted = "Account and all backed up data deleted successfully.";
     }
 
     public static class Files

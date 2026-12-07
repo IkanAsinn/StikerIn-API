@@ -10,6 +10,7 @@ public static class ErrorMessages
     public const string ValidationFailed = "One or more validation errors occurred.";
     public const string Unauthorized = "You are not authorized to access this resource.";
     public const string Forbidden = "You do not have permission to access this resource.";
+    public const string TooManyRequests = "Too many requests. Please slow down and try again shortly.";
     public const string InvalidUserClaim = "The access token does not contain a valid user identifier.";
 
     public static class Users

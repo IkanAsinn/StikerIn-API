@@ -18,17 +18,20 @@ namespace StikerinApi.Services;
 public class UserService : IUserService
 {
     private readonly IUserRepository _userRepository;
+    private readonly IFileStorageService _fileStorageService;
     private readonly QuotaOptions _quotaOptions;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<UserService> _logger;
 
     public UserService(
         IUserRepository userRepository,
+        IFileStorageService fileStorageService,
         IOptions<QuotaOptions> quotaOptions,
         TimeProvider timeProvider,
         ILogger<UserService> logger)
     {
         _userRepository = userRepository;
+        _fileStorageService = fileStorageService;
         _quotaOptions = quotaOptions.Value;
         _timeProvider = timeProvider;
         _logger = logger;
@@ -64,6 +67,39 @@ public class UserService : IUserService
         methodLog.LogSuccess();
 
         return response;
+    }
+
+    public async Task DeleteCurrentUserAsync(Guid currentUserId, CancellationToken cancellationToken)
+    {
+        using MethodLogScope methodLog = _logger.BeginMethodLog();
+        methodLog.LogParameter(nameof(currentUserId), currentUserId);
+
+        // Rows first (packs, stickers and files go with the user through ON DELETE CASCADE), so nothing
+        // can point to an object that is already gone.
+        int deletedUsers = await _userRepository.DeleteAsync(currentUserId, cancellationToken);
+
+        if (deletedUsers == 0)
+        {
+            throw new NotFoundException(string.Format(ErrorMessages.Users.NotFound, currentUserId));
+        }
+
+        // Then every object under the user's prefix, pending uploads included. The account is already gone
+        // at this point, so a storage failure must not turn into an error for the phone: it is logged, and
+        // the leftover objects have no rows pointing to them.
+        string objectKeyPrefix = string.Format(StorageConstants.UserObjectKeyPrefixFormat, currentUserId);
+
+        try
+        {
+            int deletedObjects = await _fileStorageService.DeleteObjectsByPrefixAsync(objectKeyPrefix, cancellationToken);
+            methodLog.LogParameter(nameof(deletedObjects), deletedObjects);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _logger.LogError(exception, "Objects of deleted user {UserId} could not all be removed from storage", currentUserId);
+        }
+
+        _logger.LogInformation("User {UserId} deleted their account", currentUserId);
+        methodLog.LogSuccess();
     }
 
     private async Task<User> GetOrCreateUserAsync(string subject, CancellationToken cancellationToken)

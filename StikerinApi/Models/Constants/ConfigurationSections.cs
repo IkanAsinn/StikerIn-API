@@ -10,5 +10,7 @@ public static class ConfigurationSections
     public const string Quota = "Quota";
     public const string Sync = "Sync";
     public const string Storage = "Storage";
+    public const string Cleanup = "Cleanup";
+    public const string RateLimit = "RateLimit";
     public const string OpenTelemetry = "OpenTelemetry";
 }

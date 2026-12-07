@@ -36,4 +36,22 @@ public class UsersController : BaseController
             return HandleException(exception);
         }
     }
+
+    /// <summary>
+    /// Deletes the signed-in user's backup: packs, stickers and all files. Cannot be undone.
+    /// </summary>
+    [HttpDelete("me")]
+    public async Task<IActionResult> DeleteCurrentUser(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _userService.DeleteCurrentUserAsync(User.GetUserId(), cancellationToken);
+
+            return OkResponse(ResponseMessages.Users.CurrentUserDeleted);
+        }
+        catch (Exception exception)
+        {
+            return HandleException(exception);
+        }
+    }
 }

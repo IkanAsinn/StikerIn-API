@@ -82,3 +82,7 @@ Authorization: Bearer {{token}}
 ### Files 3: download URL (restore)
 GET {{baseUrl}}/api/v1/files/{{upload.response.body.$.data.file.id}}/download-url
 Authorization: Bearer {{token}}
+
+### Delete my account and all backed up data (cannot be undone)
+DELETE {{baseUrl}}/api/v1/users/me
+Authorization: Bearer {{token}}

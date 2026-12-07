@@ -101,6 +101,43 @@ public class S3FileStorageService : IFileStorageService
         methodLog.LogSuccess();
     }
 
+    public async Task<int> DeleteObjectsByPrefixAsync(string prefix, CancellationToken cancellationToken)
+    {
+        using MethodLogScope methodLog = _logger.BeginMethodLog();
+        methodLog.LogParameter(nameof(prefix), prefix);
+
+        ListObjectsV2Request listRequest = new ListObjectsV2Request
+        {
+            BucketName = _storageOptions.BucketName,
+            Prefix = prefix
+        };
+
+        int deletedCount = 0;
+        bool hasMorePages = true;
+
+        // Objects are deleted one by one: multi-object delete needs checksum headers that S3-compatible
+        // servers handle differently, and one user has few enough objects for this to be fine.
+        while (hasMorePages)
+        {
+            ListObjectsV2Response listResponse = await _internalClient.ListObjectsV2Async(listRequest, cancellationToken);
+            List<S3Object> objects = listResponse.S3Objects ?? new List<S3Object>();
+
+            foreach (S3Object storedObject in objects)
+            {
+                await DeleteObjectAsync(storedObject.Key, cancellationToken);
+                deletedCount++;
+            }
+
+            hasMorePages = listResponse.IsTruncated == true;
+            listRequest.ContinuationToken = listResponse.NextContinuationToken;
+        }
+
+        methodLog.LogParameter(nameof(deletedCount), deletedCount);
+        methodLog.LogSuccess();
+
+        return deletedCount;
+    }
+
     private async Task<string> CreatePresignedUrlAsync(string objectKey, HttpVerb verb, DateTime utcExpiryDate)
     {
         Uri publicServiceUri = new Uri(_publicClient.Config.ServiceURL);

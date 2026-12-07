@@ -28,5 +28,22 @@ public interface IFileRepository
     /// <summary>
     /// The ids, out of ids, of this user's files that have the given status.
     /// </summary>
+    /// <summary>
+    /// Marks the file as used again, which restarts its cleanup grace period. Null when it does not exist.
+    /// </summary>
+    Task<StoredFile?> TouchAsync(StoredFile file, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Pending files untouched since utcPendingBefore, and confirmed files untouched since
+    /// utcUnreferencedBefore that nothing points to. At most limit rows, oldest first.
+    /// </summary>
+    Task<IReadOnlyList<StoredFile>> GetCleanupCandidatesAsync(DateTime utcPendingBefore, DateTime utcUnreferencedBefore, int limit, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Deletes the file row if it still matches the cleanup rules, and gives a confirmed file's bytes back
+    /// to the quota, in one statement. Null when it no longer matches. The object is not touched.
+    /// </summary>
+    Task<StoredFile?> DeleteUnusedAsync(StoredFile file, DateTime utcPendingBefore, DateTime utcUnreferencedBefore, CancellationToken cancellationToken);
+
     Task<IReadOnlyList<Guid>> GetIdsByStatusAsync(Guid userId, IReadOnlyCollection<Guid> ids, string status, CancellationToken cancellationToken);
 }

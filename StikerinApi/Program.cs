@@ -1,3 +1,5 @@
+using System.Security.Claims;
+using System.Threading.RateLimiting;
 using Amazon.Runtime;
 using Amazon.S3;
 using Dapper;
@@ -11,8 +13,10 @@ using StikerinApi.Models.Options;
 using StikerinApi.Models.Responses;
 using StikerinApi.Repositories;
 using StikerinApi.Services;
+using StikerinApi.Workers;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
@@ -67,6 +71,18 @@ builder.Services
 builder.Services
     .AddOptions<StorageOptions>()
     .BindConfiguration(ConfigurationSections.Storage)
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+builder.Services
+    .AddOptions<CleanupOptions>()
+    .BindConfiguration(ConfigurationSections.Cleanup)
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+builder.Services
+    .AddOptions<RateLimitOptions>()
+    .BindConfiguration(ConfigurationSections.RateLimit)
     .ValidateDataAnnotations()
     .ValidateOnStart();
 
@@ -175,6 +191,57 @@ builder.Services
     });
 
 builder.Services.AddAuthorization();
+
+// ---------------------------------------------------------------------------
+// Rate limiting (fixed window per signed-in user, per IP address otherwise)
+// ---------------------------------------------------------------------------
+
+builder.Services.AddRateLimiter(limiterOptions =>
+{
+    limiterOptions.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+});
+
+builder.Services
+    .AddOptions<RateLimiterOptions>()
+    .Configure<IOptions<RateLimitOptions>>((limiterOptions, rateLimitOptions) =>
+    {
+        RateLimitOptions limits = rateLimitOptions.Value;
+
+        limiterOptions.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(context =>
+        {
+            // Health checks come from the orchestrator and must never be throttled.
+            if (context.Request.Path.StartsWithSegments("/health"))
+            {
+                return RateLimitPartition.GetNoLimiter(RateLimitPartitions.Unknown);
+            }
+
+            return RateLimitPartition.GetFixedWindowLimiter(GetRateLimitPartitionKey(context), partitionKey =>
+            {
+                return new FixedWindowRateLimiterOptions
+                {
+                    PermitLimit = limits.PermitLimit,
+                    Window = TimeSpan.FromSeconds(limits.WindowSeconds),
+                    QueueLimit = 0
+                };
+            });
+        });
+
+        // Return the standard ApiResponse envelope for 429, with Retry-After when known.
+        limiterOptions.OnRejected = async (context, cancellationToken) =>
+        {
+            if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out TimeSpan retryAfter))
+            {
+                context.HttpContext.Response.Headers[HttpHeaders.RetryAfter] = ((int)Math.Ceiling(retryAfter.TotalSeconds)).ToString();
+            }
+
+            ApiResponse response = ApiResponse.Fail(
+                ErrorMessages.TooManyRequests,
+                new List<string>(),
+                context.HttpContext.GetTraceId());
+
+            await HttpResponseHelper.WriteApiResponseAsync(context.HttpContext.Response, StatusCodes.Status429TooManyRequests, response);
+        };
+    });
 
 // ---------------------------------------------------------------------------
 // OpenTelemetry (traces, metrics and logs exported over OTLP)
@@ -304,6 +371,13 @@ builder.Services.AddScoped<IUserService, UserService>();
 builder.Services.AddScoped<IPackService, PackService>();
 builder.Services.AddScoped<IFileStorageService, S3FileStorageService>();
 builder.Services.AddScoped<IFileService, FileService>();
+builder.Services.AddScoped<IFileCleanupService, FileCleanupService>();
+
+// ---------------------------------------------------------------------------
+// Workers (background services; their rules live in the services they call)
+// ---------------------------------------------------------------------------
+
+builder.Services.AddHostedService<FileCleanupWorker>();
 
 // ---------------------------------------------------------------------------
 // HTTP pipeline
@@ -327,6 +401,10 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseAuthentication();
+
+// After authentication, so requests are counted per user.
+app.UseRateLimiter();
+
 app.UseAuthorization();
 
 // After authorization, so only requests that passed the role check create a local user.
@@ -336,6 +414,26 @@ app.MapControllers();
 app.MapHealthChecks("/health");
 
 await app.RunAsync();
+
+// One rate limit bucket per signed-in user ("sub" claim), otherwise one per remote IP address.
+static string GetRateLimitPartitionKey(HttpContext context)
+{
+    string? subject = context.User.FindFirstValue(JwtRegisteredClaimNames.Sub);
+
+    if (!string.IsNullOrEmpty(subject))
+    {
+        return string.Format(RateLimitPartitions.UserFormat, subject);
+    }
+
+    string? remoteIpAddress = context.Connection.RemoteIpAddress?.ToString();
+
+    if (!string.IsNullOrEmpty(remoteIpAddress))
+    {
+        return string.Format(RateLimitPartitions.IpFormat, remoteIpAddress);
+    }
+
+    return RateLimitPartitions.Unknown;
+}
 
 // SeaweedFS speaks the S3 API with path-style URLs (http://host/bucket/key). Checksums are only sent
 // when an operation requires them, because S3-compatible servers do not all support the newer ones.

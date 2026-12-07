@@ -28,6 +28,7 @@ StikerinApi/
 ├── Logging/                MethodLogScope: the standard Start/Param/Success/Error/Finish method log.
 ├── Mappers/                Hand-written static mapping classes (no mapping libraries).
 ├── Middlewares/            ASP.NET Core middlewares.
+├── Workers/                Background services (BackgroundService). They only schedule; rules live in services.
 ├── Models/
 │   ├── Constants/          All hardcoded strings (messages, SP names, roles, ...).
 │   ├── Exceptions/         AppException and its subclasses.
@@ -174,7 +175,7 @@ Request flow: `Controller → IService → Service → IRepository → Repositor
 ### 9. Dependency injection
 
 - **All DI registration happens in `Program.cs`.** Do not add `AddXyz()` service-collection extension methods.
-- Keep `Program.cs` grouped in this order, with the existing section comments: global data access settings, Options, Database, Authentication & Authorization, OpenTelemetry, API, **Repositories**, **Services**, HTTP pipeline.
+- Keep `Program.cs` grouped in this order, with the existing section comments: global data access settings, Options, Database, File storage, Authentication & Authorization, Rate limiting, OpenTelemetry, API, **Repositories**, **Services**, **Workers**, HTTP pipeline.
 - Register repositories and services as `AddScoped<IInterface, Implementation>()` in their own section.
 
 ### 10. Interfaces
@@ -205,6 +206,12 @@ Request flow: `Controller → IService → Service → IRepository → Repositor
 ### 13. Middlewares
 
 - Put middlewares in `Middlewares/` as convention-based classes with `InvokeAsync(HttpContext)`.
+
+### 13a. Workers
+
+- Background jobs go in `Workers/` as `BackgroundService` classes, registered with `AddHostedService<T>()` in the *Workers* section of `Program.cs`.
+- A worker only schedules. It creates a DI scope per run (`IServiceScopeFactory.CreateAsyncScope()`), resolves a service interface and calls it. The rules live in that service.
+- A worker catches and logs a failed run so the next run still happens. Audit fields written by a worker use `AuditConstants.SystemUserId`.
 - `ExceptionHandlingMiddleware` is the safety net for exceptions thrown outside controllers. Controller exceptions are handled by `BaseController.HandleException`.
 
 ### 14. Observability (OTLP)

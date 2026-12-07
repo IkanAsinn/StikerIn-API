@@ -137,6 +137,8 @@ on the user's first request, by `CurrentUserMiddleware`. All other tables refer 
 | `Quota`         | `QuotaOptions`         | `DefaultQuotaBytes` for new users (default 200 MB)          |
 | `Storage`       | `StorageOptions`       | `ServiceUrl`, `PublicServiceUrl` (unset = `ServiceUrl`), `BucketName`, `AccessKey`, `SecretKey`, `Region`, `PresignedUrlExpiryMinutes` |
 | `Sync`          | `SyncOptions`          | `CursorOverlapSeconds`: how far `nextSince` is moved back (default 60) |
+| `Cleanup`       | `CleanupOptions`       | `Enabled`, `IntervalMinutes` (60), `PendingFileHours` (24), `UnreferencedFileHours` (24), `BatchSize` (500) |
+| `RateLimit`     | `RateLimitOptions`     | `PermitLimit` requests per `WindowSeconds` (300 per 60), per user |
 | `OpenTelemetry` | `OpenTelemetryOptions` | OTLP gRPC `Endpoint` (traces, metrics, logs)                |
 
 ## Secrets
@@ -229,6 +231,7 @@ the commit SHA, so traces and logs can be matched to a build.
 | Method | Route                  | Roles       | Purpose                                                        |
 |--------|------------------------|-------------|----------------------------------------------------------------|
 | GET    | `/api/v1/users/me`     | Admin, User | Current user, roles and remaining quota                        |
+| DELETE | `/api/v1/users/me`     | Admin, User | Delete the account: all packs, stickers, file rows and objects |
 | GET    | `/api/v1/packs?since=` | Admin, User | Packs changed since `since` (tombstones included), plus `nextSince` |
 | GET    | `/api/v1/packs/{id}`   | Admin, User | One live pack with its stickers                                |
 | POST   | `/api/v1/packs`        | Admin, User | Back up a new pack (id generated on the phone)                 |
@@ -254,6 +257,36 @@ the commit SHA, so traces and logs can be matched to a build.
   animated (gif/video stickers with `trimStartMs` < `trimEndMs`) or static (image stickers, no trim).
 - Every sticker needs a `sourceFileId`. All referenced files must be confirmed files of the same user
   (see "Upload flow").
+- **Deleted packs are kept forever** as tombstones (id, version, `utcDeletedDate`), so a phone that was
+  offline for months still learns about the delete. No job purges them. Their stickers are removed and the
+  tray reference is cleared at delete time, so their files become unreferenced.
+
+### File cleanup
+
+`FileCleanupWorker` runs `FileCleanupService` at startup and then every `Cleanup:IntervalMinutes`:
+
+- a **pending** file not touched for `Cleanup:PendingFileHours` is removed (the upload was abandoned);
+- a **confirmed** file that no pack tray, sticker source/mask or layer (`fileId` / `maskFileId`) points to,
+  and that was not touched for `Cleanup:UnreferencedFileHours`, is removed and its bytes go back to the quota.
+
+"Touched" is the row's last create or update. Asking for an upload URL for bytes the server already has
+touches the file, so a phone that is about to reuse it gets a fresh grace period. The row is deleted first,
+with the rules checked again inside the database, then the object; a failed object delete leaves an orphan
+object, never a row without an object. Set `Cleanup:Enabled=false` on all but one instance if you scale out.
+
+### Account deletion
+
+`DELETE /api/v1/users/me` deletes the user row; packs, stickers and file rows go with it (`ON DELETE CASCADE`).
+Then every object under `u/<userId>/` is deleted from the bucket. Signing in again later creates a new, empty
+account. The Authentik account itself is not touched.
+
+### Rate limiting
+
+A fixed window of `RateLimit:PermitLimit` requests per `RateLimit:WindowSeconds`, counted per signed-in user
+(`sub`) and per client IP address for anonymous requests. Over the limit the answer is **429** with a
+`Retry-After` header and the usual envelope. `/health` is never limited. Presigned uploads and downloads go
+straight to SeaweedFS and are not counted. Behind a reverse proxy all anonymous requests share the proxy's IP;
+they can only reach `/health` or get 401, so this is harmless.
 
 Every response, including errors, uses the same envelope (`ApiResponse` / `ApiResponse<T>`):
 

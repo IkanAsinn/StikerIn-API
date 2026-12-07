@@ -8,6 +8,11 @@ public static class StorageConstants
     public const string ObjectKeyFormat = "u/{0}/{1}";
 
     /// <summary>
+    /// Prefix of every object of one user: {0} = user id.
+    /// </summary>
+    public const string UserObjectKeyPrefixFormat = "u/{0}/";
+
+    /// <summary>
     /// DI key of the S3 client that talks to SeaweedFS over the internal network (HEAD, DELETE).
     /// </summary>
     public const string InternalClientKey = "storage-internal";

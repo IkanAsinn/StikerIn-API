@@ -209,6 +209,93 @@ public class FileRepository : IFileRepository
         return updatedFile;
     }
 
+    public async Task<StoredFile?> TouchAsync(StoredFile file, CancellationToken cancellationToken)
+    {
+        using MethodLogScope methodLog = _logger.BeginMethodLog();
+        methodLog.LogParameter(nameof(file.Id), file.Id);
+
+        DynamicParameters parameters = new DynamicParameters();
+        parameters.Add("p_id", file.Id, DbType.Guid);
+        parameters.Add("p_user_id", file.UserId, DbType.Guid);
+        parameters.Add("p_updated_by_id", file.UpdatedById, DbType.Guid);
+        parameters.Add("p_utc_updated_date", file.UtcUpdatedDate, DbType.DateTimeOffset);
+
+        await using NpgsqlConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+
+        CommandDefinition command = new CommandDefinition(
+            commandText: StoredProcedures.Files.Touch,
+            parameters: parameters,
+            commandType: CommandType.StoredProcedure,
+            cancellationToken: cancellationToken);
+
+        StoredFile? touchedFile = await connection.QuerySingleOrDefaultAsync<StoredFile>(command);
+
+        bool isFound = touchedFile is not null;
+        methodLog.LogParameter(nameof(isFound), isFound);
+        methodLog.LogSuccess();
+
+        return touchedFile;
+    }
+
+    public async Task<IReadOnlyList<StoredFile>> GetCleanupCandidatesAsync(DateTime utcPendingBefore, DateTime utcUnreferencedBefore, int limit, CancellationToken cancellationToken)
+    {
+        using MethodLogScope methodLog = _logger.BeginMethodLog();
+        methodLog.LogParameter(nameof(utcPendingBefore), utcPendingBefore);
+        methodLog.LogParameter(nameof(utcUnreferencedBefore), utcUnreferencedBefore);
+        methodLog.LogParameter(nameof(limit), limit);
+
+        DynamicParameters parameters = new DynamicParameters();
+        parameters.Add("p_utc_pending_before", utcPendingBefore, DbType.DateTimeOffset);
+        parameters.Add("p_utc_unreferenced_before", utcUnreferencedBefore, DbType.DateTimeOffset);
+        parameters.Add("p_limit", limit, DbType.Int32);
+
+        await using NpgsqlConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+
+        CommandDefinition command = new CommandDefinition(
+            commandText: StoredProcedures.Files.GetCleanupCandidates,
+            parameters: parameters,
+            commandType: CommandType.StoredProcedure,
+            cancellationToken: cancellationToken);
+
+        IEnumerable<StoredFile> rows = await connection.QueryAsync<StoredFile>(command);
+        List<StoredFile> candidates = rows.ToList();
+
+        methodLog.LogCount(nameof(candidates), candidates);
+        methodLog.LogSuccess();
+
+        return candidates;
+    }
+
+    public async Task<StoredFile?> DeleteUnusedAsync(StoredFile file, DateTime utcPendingBefore, DateTime utcUnreferencedBefore, CancellationToken cancellationToken)
+    {
+        using MethodLogScope methodLog = _logger.BeginMethodLog();
+        methodLog.LogParameter(nameof(file.Id), file.Id);
+
+        DynamicParameters parameters = new DynamicParameters();
+        parameters.Add("p_id", file.Id, DbType.Guid);
+        parameters.Add("p_user_id", file.UserId, DbType.Guid);
+        parameters.Add("p_utc_pending_before", utcPendingBefore, DbType.DateTimeOffset);
+        parameters.Add("p_utc_unreferenced_before", utcUnreferencedBefore, DbType.DateTimeOffset);
+        parameters.Add("p_updated_by_id", file.UpdatedById, DbType.Guid);
+        parameters.Add("p_utc_updated_date", file.UtcUpdatedDate, DbType.DateTimeOffset);
+
+        await using NpgsqlConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+
+        CommandDefinition command = new CommandDefinition(
+            commandText: StoredProcedures.Files.DeleteUnused,
+            parameters: parameters,
+            commandType: CommandType.StoredProcedure,
+            cancellationToken: cancellationToken);
+
+        StoredFile? deletedFile = await connection.QuerySingleOrDefaultAsync<StoredFile>(command);
+
+        bool isDeleted = deletedFile is not null;
+        methodLog.LogParameter(nameof(isDeleted), isDeleted);
+        methodLog.LogSuccess();
+
+        return deletedFile;
+    }
+
     public async Task<IReadOnlyList<Guid>> GetIdsByStatusAsync(Guid userId, IReadOnlyCollection<Guid> ids, string status, CancellationToken cancellationToken)
     {
         using MethodLogScope methodLog = _logger.BeginMethodLog();

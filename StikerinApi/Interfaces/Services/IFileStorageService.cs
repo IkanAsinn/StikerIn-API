@@ -24,4 +24,9 @@ public interface IFileStorageService
     /// Deletes the object. Deleting a missing object succeeds.
     /// </summary>
     Task DeleteObjectAsync(string objectKey, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Deletes every object whose key starts with the prefix. Returns how many were deleted.
+    /// </summary>
+    Task<int> DeleteObjectsByPrefixAsync(string prefix, CancellationToken cancellationToken);
 }

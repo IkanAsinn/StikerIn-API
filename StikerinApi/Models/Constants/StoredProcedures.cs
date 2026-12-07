@@ -13,6 +13,7 @@ public static class StoredProcedures
         public const string CreateIfMissing = "public.sp_users_create_if_missing";
         public const string GetById = "public.sp_users_get_by_id";
         public const string AddUsedBytes = "public.sp_users_add_used_bytes";
+        public const string Delete = "public.sp_users_delete";
     }
 
     public static class Files
@@ -23,6 +24,9 @@ public static class StoredProcedures
         public const string UpdatePending = "public.sp_files_update_pending";
         public const string UpdateStatusFromPending = "public.sp_files_update_status_from_pending";
         public const string GetIdsByStatus = "public.sp_files_get_ids_by_status";
+        public const string GetCleanupCandidates = "public.sp_files_get_cleanup_candidates";
+        public const string DeleteUnused = "public.sp_files_delete_unused";
+        public const string Touch = "public.sp_files_touch";
     }
 
     public static class Packs

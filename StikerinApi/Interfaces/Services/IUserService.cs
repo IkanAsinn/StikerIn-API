@@ -17,4 +17,10 @@ public interface IUserService
     /// roles are the role claims of the current access token.
     /// </summary>
     Task<UserResponse> GetCurrentUserAsync(string subject, IEnumerable<string> roles, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Deletes all backed up data of the user: packs, stickers, file rows and the objects in the bucket.
+    /// The Authentik account is not touched; signing in again starts an empty backup.
+    /// </summary>
+    Task DeleteCurrentUserAsync(Guid currentUserId, CancellationToken cancellationToken);
 }
