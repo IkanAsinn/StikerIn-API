@@ -200,7 +200,8 @@ builds anything.
 
 1. **verify**: `dotnet build -warnaserror`. Any warning fails the pipeline.
 2. **build**: builds the `Dockerfile` for `linux/arm64` and pushes `ghcr.io/<owner>/<repo>:<sha>` and `:latest`.
-3. **deploy**: pins the Dokploy application to the `:<sha>` image (`application.saveDockerProvider`) and
+3. **deploy**: runs the migration service and waits for it (see "Database" below; if it fails, nothing is
+   deployed), then pins the Dokploy application to the `:<sha>` image (`application.saveDockerProvider`) and
    triggers `application.deploy`. To roll back, re-run an older workflow.
 
 On a pull request only **verify** runs: nothing is pushed to GHCR or deployed.
@@ -213,6 +214,7 @@ On a pull request only **verify** runs: nothing is pushed to GHCR or deployed.
 |----------|--------------------------|-----------------------------------------------------------------|
 | Variable | `DOKPLOY_URL`            | e.g. `https://dokploy.example.com`                              |
 | Variable | `DOKPLOY_APPLICATION_ID` | The Dokploy application id                                      |
+| Variable | `DOKPLOY_MIGRATION_COMPOSE_ID` | The id of the migration Compose service in Dokploy        |
 | Secret   | `DOKPLOY_API_KEY`        | Dokploy API key                                                 |
 | Secret   | `GHCR_USER` *(optional)* | GitHub user that can read the package                           |
 | Secret   | `GHCR_TOKEN` *(optional)*| PAT with `read:packages`. Without these, the GHCR package must be public. |
@@ -234,14 +236,19 @@ OpenTelemetry__Endpoint=http://<otel-collector>:4317
 
 **Database**: PostgreSQL **18+** (for `uuidv7()`). `StikerinApi/Data/migrate.sh` runs the scripts in
 `StikerinApi/Data/Scripts` that the database does not have yet, in order, and records them in
-`public.schema_migrations`. Run it before the first deploy and before deploying a version that adds a script.
+`public.schema_migrations`. The workflow runs it before every deploy, through a migration service in Dokploy.
 The database needs no public port: add a Dokploy **Compose** service in the same project with
 
-- Git provider: this repository's URL, compose path `deploy/migrate.compose.yml`
+- Git provider: this repository's URL, branch `main`, compose path `deploy/migrate.compose.yml`
 - Environment: `PGHOST=<internal host of the database>` and `PGPASSWORD=<password>`
 
-and press **Deploy** on it. If a script fails, the deployment fails, nothing of that script is kept, and its
-error is in the logs of the `stikerin-migrate` container.
+and put its id in `DOKPLOY_MIGRATION_COMPOSE_ID`. Pressing **Deploy** on it runs it by hand. If a script fails,
+the deployment fails, nothing of that script is kept, and its error is in the logs of the `stikerin-migrate`
+container.
+
+A database whose scripts were applied by hand (or by the Postgres container of `docker-compose.yml`) has no
+records, and the migration refuses to touch it. Set `MIGRATE_BASELINE` to the number of the last script it
+already has, e.g. `010`, to record those as applied first.
 `010_upload_and_cleanup_hardening.sql` changes the sync cursor and the confirm step, so run it right before
 deploying the version that needs it; the previous version cannot sync against it.
 

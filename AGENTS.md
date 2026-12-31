@@ -300,7 +300,7 @@ dotnet build StikerinApi.slnx -warnaserror             # same check CI runs; mus
 - `.github/workflows/build-deploy.yml` builds the `Dockerfile` (linux/arm64), pushes to GHCR and deploys to Dokploy. See README.md for setup.
 - CI runs `dotnet build -warnaserror`, so **any warning blocks the deploy**.
 - When you add a configuration secret, add it to the Dokploy environment list in README.md (`Section__Key`).
-- When you add a SQL script, it must be run on the production database before deploying code that depends on it: redeploy the migration service (`deploy/migrate.compose.yml`, which runs `Data/migrate.sh`).
+- When you add a SQL script, the deploy workflow applies it to the production database before it deploys the API (`deploy/migrate.compose.yml`, which runs `Data/migrate.sh`). The previous API version keeps running meanwhile, so scripts must not break it.
 - When you add a project or move files, keep the `COPY`/`restore`/`publish` paths in the `Dockerfile` in sync.
 
 ## Pre-commit checklist

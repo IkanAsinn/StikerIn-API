@@ -3,8 +3,9 @@
 # Everything here is named stikerin-* on purpose. Other projects on the same server run SeaweedFS too, and
 # on the shared dokploy-network a generic service name such as "s3" or "filer" would answer for both.
 #
-# Only the S3 port (8333) listens on the network, and it needs the access key. The master, volume and filer
-# ports have no authentication, so they are bound to localhost inside the container.
+# The S3 port (8333) listens on the network and needs the access key. SeaweedFS binds the S3 gateway's gRPC
+# port (18333) to the same address; it refuses anonymous calls and is never routed to a domain. The master,
+# volume and filer ports have no authentication, so they are bound to localhost inside the container.
 #
 # Environment: S3_ACCESS_KEY and S3_SECRET_KEY, the same values as the API's Storage__AccessKey and
 # Storage__SecretKey. Letters and digits only: they are written into a JSON file as they are.
@@ -41,7 +42,7 @@ services:
 
         exec /entrypoint.sh server -dir=/data -ip=127.0.0.1 -ip.bind=127.0.0.1 \
           -master.volumeSizeLimitMB=1024 -volume.max=0 \
-          -filer -s3 -s3.ip.bind=0.0.0.0 -s3.port.iceberg=0 -s3.config=/run/s3.json
+          -filer -s3 -s3.ip.bind=0.0.0.0 -s3.port.iceberg=0 -s3.port.lance=0 -s3.config=/run/s3.json
     volumes:
       - stikerin-seaweedfs-data:/data
     healthcheck:

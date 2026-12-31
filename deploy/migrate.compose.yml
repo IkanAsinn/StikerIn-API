@@ -1,7 +1,8 @@
 # Runs StikerinApi/Data/migrate.sh once against the production database, as a Dokploy "Compose" service
-# that reads this repository from git. Press Deploy before deploying an API version that adds a SQL script.
+# that reads this repository from git. The deploy workflow runs it before every API deploy.
 #
 # Environment: PGHOST (the database's internal host name) and PGPASSWORD. PGUSER and PGDATABASE are optional.
+# MIGRATE_BASELINE is only for a database whose scripts were applied by hand (see migrate.sh).
 
 services:
   stikerin-migrate:
@@ -12,6 +13,7 @@ services:
       PGPASSWORD: ${PGPASSWORD:?PGPASSWORD is not set}
       PGUSER: ${PGUSER:-postgres}
       PGDATABASE: ${PGDATABASE:-stikerin}
+      MIGRATE_BASELINE: ${MIGRATE_BASELINE:-}
     entrypoint: ["bash", "/data/migrate.sh"]
     volumes:
       - ../StikerinApi/Data:/data:ro
