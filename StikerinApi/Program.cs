@@ -365,6 +365,7 @@ if (builder.Environment.IsDevelopment())
 // Repositories
 // ---------------------------------------------------------------------------
 
+builder.Services.AddScoped<IDatabaseScriptRepository, DatabaseScriptRepository>();
 builder.Services.AddScoped<IUserRepository, UserRepository>();
 builder.Services.AddScoped<IPackRepository, PackRepository>();
 builder.Services.AddScoped<IFileRepository, FileRepository>();
@@ -374,6 +375,7 @@ builder.Services.AddScoped<IStorageDeletionRepository, StorageDeletionRepository
 // Services
 // ---------------------------------------------------------------------------
 
+builder.Services.AddScoped<IDatabaseScriptService, DatabaseScriptService>();
 builder.Services.AddScoped<IUserService, UserService>();
 builder.Services.AddScoped<IPackService, PackService>();
 builder.Services.AddScoped<IFileStorageService, S3FileStorageService>();
@@ -422,6 +424,15 @@ app.UseMiddleware<CurrentUserMiddleware>();
 
 app.MapControllers();
 app.MapHealthChecks("/health");
+
+// Before RunAsync, so neither a request nor a worker sees a database that is behind the code.
+if (app.Services.GetRequiredService<IOptions<DatabaseOptions>>().Value.ApplyScriptsOnStartup)
+{
+    await using AsyncServiceScope scope = app.Services.CreateAsyncScope();
+    IDatabaseScriptService databaseScriptService = scope.ServiceProvider.GetRequiredService<IDatabaseScriptService>();
+
+    await databaseScriptService.ApplyPendingAsync(app.Lifetime.ApplicationStopping);
+}
 
 await app.RunAsync();
 

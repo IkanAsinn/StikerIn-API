@@ -84,7 +84,7 @@ Request flow: `Controller → IService → Service → IRepository → Repositor
 ### 3. Repositories
 
 - Repositories make database calls and nothing else. **No business logic** and no exceptions for business cases. Return `null`, an empty list or affected rows.
-- Use **Dapper** and **stored procedures only**. No inline SQL and no EF Core.
+- Use **Dapper** and **stored procedures only**. No inline SQL and no EF Core. The one exception is `DatabaseScriptRepository`, which creates the stored procedures.
 - Take stored procedure names from `Models/Constants/StoredProcedures.cs`.
 - **Parameter names are written as string literals** at the `parameters.Add(...)` call, e.g. `"p_id"` or `"p_utc_created_date"`. This is the only exception to the no-hardcoded-strings rule (rule 7). They must match the `p_` parameter names in the SQL script exactly.
 - Always pass parameters with `DynamicParameters` and give an explicit `DbType`:
@@ -300,7 +300,7 @@ dotnet build StikerinApi.slnx -warnaserror             # same check CI runs; mus
 - `.github/workflows/build-deploy.yml` builds the `Dockerfile` (linux/arm64), pushes to GHCR and deploys to Dokploy. See README.md for setup.
 - CI runs `dotnet build -warnaserror`, so **any warning blocks the deploy**.
 - When you add a configuration secret, add it to the Dokploy environment list in README.md (`Section__Key`).
-- When you add a SQL script, it must be run on the production database before deploying code that depends on it.
+- When you add a SQL script, it is embedded in the assembly and applied on the next start where `Database:ApplyScriptsOnStartup` is on (production). The previous API version keeps running until the new one is up, so a script must not break it.
 - When you add a project or move files, keep the `COPY`/`restore`/`publish` paths in the `Dockerfile` in sync.
 
 ## Pre-commit checklist

@@ -44,7 +44,7 @@ SeaweedFS is **not** part of `docker-compose.yml`. It runs as its own container 
 
 > The SQL in `StikerinApi/Data/Scripts` runs automatically only the **first** time the Postgres
 > container creates its volume. After adding a script, run it by hand or recreate the volume
-> (`docker compose down -v && docker compose up -d`).
+> (`docker compose down -v && docker compose up -d`). In production the API applies them itself (see "Deployment").
 
 ## Authentik setup
 
@@ -63,7 +63,7 @@ SeaweedFS is **not** part of `docker-compose.yml`. It runs as its own container 
    Role names must match `Models/Constants/Roles.cs`.
 2. **Provider** (Applications → Providers → Create → OAuth2/OpenID Provider):
    - Client type: **Public** (the phone cannot keep a secret; it uses PKCE)
-   - Redirect URI (strict): `id.stikerin:/oauth2redirect`
+   - Redirect URI (strict): `com.ikanasinn.stikerin:/oauth2redirect`
    - Signing key: pick a certificate, so tokens are signed with RS256 and can be checked through the JWKS endpoint
    - Scopes: the defaults (`openid`, `profile`, `email`, `offline_access`) plus `stikerin-roles`
 3. **Application**: create one with slug `stikerin` and link it to the provider.
@@ -81,7 +81,9 @@ that `aud` is the client id and that `roles` is present.
 
 ## SeaweedFS setup
 
-SeaweedFS runs as its own container with the S3 gateway on, e.g. `weed server -s3 -s3.config=/etc/s3.json`.
+SeaweedFS runs as its own container with the S3 gateway on. In production use `deploy/seaweedfs.compose.yml`
+(see "Deployment"), which does steps 1 and 2 by itself. To set one up by hand, e.g. with
+`weed server -s3 -s3.config=/etc/s3.json`:
 
 1. **Credentials**: give the API one identity in `s3.json`:
 
@@ -141,7 +143,7 @@ on the user's first request, by `CurrentUserMiddleware`. All other tables refer 
 
 | Section         | Class                  | Notes                                                       |
 |-----------------|------------------------|-------------------------------------------------------------|
-| `Database`      | `DatabaseOptions`      | `ConnectionString`                                          |
+| `Database`      | `DatabaseOptions`      | `ConnectionString`, `ApplyScriptsOnStartup` (default off)   |
 | `Auth`          | `AuthOptions`          | `Authority` (Authentik issuer), `Audience` (client id), `RequireHttpsMetadata` |
 | `Quota`         | `QuotaOptions`         | `DefaultQuotaBytes` for new users (default 200 MB)          |
 | `Storage`       | `StorageOptions`       | `ServiceUrl`, `PublicServiceUrl` (unset = `ServiceUrl`), `BucketName`, `AccessKey`, `SecretKey`, `Region`, `PresignedUrlExpiryMinutes` |
@@ -219,6 +221,7 @@ On a pull request only **verify** runs: nothing is pushed to GHCR or deployed.
 
 ```bash
 Database__ConnectionString=Host=...;Port=5432;Database=...;Username=...;Password=...
+Database__ApplyScriptsOnStartup=true
 Auth__Authority=https://<auth-domain>/application/o/stikerin/
 Auth__Audience=<client id>
 Storage__ServiceUrl=http://<seaweedfs container>:8333
@@ -230,10 +233,22 @@ OpenTelemetry__Endpoint=http://<otel-collector>:4317
 
 **Dokploy application → Domains**: route the domain to container port **8080**.
 
-**Database**: PostgreSQL **18+** (for `uuidv7()`). Run the scripts in `StikerinApi/Data/Scripts` in order
-on the production database before the first deploy, and again whenever a new script is added.
-`010_upload_and_cleanup_hardening.sql` changes the sync cursor and the confirm step, so run it right before
-deploying the version that needs it; the previous version cannot sync against it.
+**Database**: PostgreSQL **18+** (for `uuidv7()`). With `Database__ApplyScriptsOnStartup=true` the API runs the
+`StikerinApi/Data/Scripts` files the database has not run yet, in order, before it takes requests: a new script
+deploys with the code that needs it. Each script runs once in its own transaction and is recorded in
+`public.schema_scripts`; a failing script stops the start and leaves nothing behind. Never edit a script that has
+shipped; add a new numbered one. A database whose scripts were run by hand has no records, and the API refuses to
+run scripts on it.
+
+**SeaweedFS**: add a Dokploy **Compose** service that reads this repository from git (branch `main`), with compose
+path `deploy/seaweedfs.compose.yml` and the environment variables `S3_ACCESS_KEY` and `S3_SECRET_KEY` (long random
+letters and digits, the same values as the API's `Storage__AccessKey` / `Storage__SecretKey`). It creates the
+private `stikerin` bucket.
+
+- `Storage__ServiceUrl=http://stikerin-seaweedfs:8333`
+- `Storage__PublicServiceUrl`: route a domain to service `stikerin-seaweedfs`, port **8333**
+- Data is in the Docker volume `stikerin-seaweedfs-data`. The service, volume and network names are unique to
+  this project, so it can run next to another SeaweedFS on the same server.
 
 The image's `GIT_COMMIT` environment variable and the OpenTelemetry `service.version` attribute both hold
 the commit SHA, so traces and logs can be matched to a build.
