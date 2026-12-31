@@ -44,7 +44,7 @@ SeaweedFS is **not** part of `docker-compose.yml`. It runs as its own container 
 
 > The SQL in `StikerinApi/Data/Scripts` runs automatically only the **first** time the Postgres
 > container creates its volume. After adding a script, run it by hand or recreate the volume
-> (`docker compose down -v && docker compose up -d`).
+> (`docker compose down -v && docker compose up -d`). In production, `Data/migrate.sh` does this (see "Deployment").
 
 ## Authentik setup
 
@@ -63,7 +63,7 @@ SeaweedFS is **not** part of `docker-compose.yml`. It runs as its own container 
    Role names must match `Models/Constants/Roles.cs`.
 2. **Provider** (Applications → Providers → Create → OAuth2/OpenID Provider):
    - Client type: **Public** (the phone cannot keep a secret; it uses PKCE)
-   - Redirect URI (strict): `id.stikerin:/oauth2redirect`
+   - Redirect URI (strict): `com.ikanasinn.stikerin:/oauth2redirect`
    - Signing key: pick a certificate, so tokens are signed with RS256 and can be checked through the JWKS endpoint
    - Scopes: the defaults (`openid`, `profile`, `email`, `offline_access`) plus `stikerin-roles`
 3. **Application**: create one with slug `stikerin` and link it to the provider.
@@ -81,7 +81,9 @@ that `aud` is the client id and that `roles` is present.
 
 ## SeaweedFS setup
 
-SeaweedFS runs as its own container with the S3 gateway on, e.g. `weed server -s3 -s3.config=/etc/s3.json`.
+SeaweedFS runs as its own container with the S3 gateway on. In production use `deploy/seaweedfs.compose.yml`
+(see "Deployment"), which does steps 1 and 2 by itself. To set one up by hand, e.g. with
+`weed server -s3 -s3.config=/etc/s3.json`:
 
 1. **Credentials**: give the API one identity in `s3.json`:
 
@@ -230,10 +232,27 @@ OpenTelemetry__Endpoint=http://<otel-collector>:4317
 
 **Dokploy application → Domains**: route the domain to container port **8080**.
 
-**Database**: PostgreSQL **18+** (for `uuidv7()`). Run the scripts in `StikerinApi/Data/Scripts` in order
-on the production database before the first deploy, and again whenever a new script is added.
+**Database**: PostgreSQL **18+** (for `uuidv7()`). `StikerinApi/Data/migrate.sh` runs the scripts in
+`StikerinApi/Data/Scripts` that the database does not have yet, in order, and records them in
+`public.schema_migrations`. Run it before the first deploy and before deploying a version that adds a script.
+The database needs no public port: add a Dokploy **Compose** service in the same project with
+
+- Git provider: this repository's URL, compose path `deploy/migrate.compose.yml`
+- Environment: `PGHOST=<internal host of the database>` and `PGPASSWORD=<password>`
+
+and press **Deploy** on it. If a script fails, the deployment fails, nothing of that script is kept, and its
+error is in the logs of the `stikerin-migrate` container.
 `010_upload_and_cleanup_hardening.sql` changes the sync cursor and the confirm step, so run it right before
 deploying the version that needs it; the previous version cannot sync against it.
+
+**SeaweedFS**: add another **Compose** service with compose path `deploy/seaweedfs.compose.yml` and the
+environment variables `S3_ACCESS_KEY` and `S3_SECRET_KEY` (long random letters and digits, the same values as
+the API's `Storage__AccessKey` / `Storage__SecretKey`). It creates the private `stikerin` bucket.
+
+- `Storage__ServiceUrl=http://stikerin-seaweedfs:8333`
+- `Storage__PublicServiceUrl`: route a domain to service `stikerin-seaweedfs`, port **8333**
+- Data is in the Docker volume `stikerin-seaweedfs-data`. The service, volume and network names are unique to
+  this project, so it can run next to another SeaweedFS on the same server.
 
 The image's `GIT_COMMIT` environment variable and the OpenTelemetry `service.version` attribute both hold
 the commit SHA, so traces and logs can be matched to a build.

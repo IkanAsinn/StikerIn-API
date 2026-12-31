@@ -1,0 +1,63 @@
+# SeaweedFS (S3 file storage) for the Stikerin API, as its own Dokploy "Compose" service.
+#
+# Everything here is named stikerin-* on purpose. Other projects on the same server run SeaweedFS too, and
+# on the shared dokploy-network a generic service name such as "s3" or "filer" would answer for both.
+#
+# Only the S3 port (8333) listens on the network, and it needs the access key. The master, volume and filer
+# ports have no authentication, so they are bound to localhost inside the container.
+#
+# Environment: S3_ACCESS_KEY and S3_SECRET_KEY, the same values as the API's Storage__AccessKey and
+# Storage__SecretKey. Letters and digits only: they are written into a JSON file as they are.
+
+services:
+  stikerin-seaweedfs:
+    image: chrislusf/seaweedfs:4.59
+    restart: unless-stopped
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY is not set}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY is not set}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        umask 077
+        cat > /run/s3.json <<JSON
+        { "identities": [ { "name": "stikerin-api",
+            "credentials": [ { "accessKey": "$$S3_ACCESS_KEY", "secretKey": "$$S3_SECRET_KEY" } ],
+            "actions": [ "Read:stikerin", "Write:stikerin", "List:stikerin" ] } ] }
+        JSON
+        chown seaweed:seaweed /run/s3.json
+        unset S3_ACCESS_KEY S3_SECRET_KEY
+
+        # The API's identity may not create buckets, so make sure the bucket exists here. An existing one is kept.
+        (
+          until curl -fsS -o /dev/null http://127.0.0.1:8333/healthz; do sleep 1; done
+          until echo "s3.bucket.list" | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>/dev/null | grep -qw stikerin; do
+            echo "s3.bucket.create -name stikerin" | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 > /dev/null 2>&1 || true
+            sleep 1
+          done
+          echo "Bucket stikerin is ready"
+        ) &
+
+        exec /entrypoint.sh server -dir=/data -ip=127.0.0.1 -ip.bind=127.0.0.1 \
+          -master.volumeSizeLimitMB=1024 -volume.max=0 \
+          -filer -s3 -s3.ip.bind=0.0.0.0 -s3.port.iceberg=0 -s3.config=/run/s3.json
+    volumes:
+      - stikerin-seaweedfs-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8333/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    networks:
+      - dokploy-network
+
+volumes:
+  stikerin-seaweedfs-data:
+    # A fixed name, without the compose project prefix, so it is easy to recognise and back up.
+    name: stikerin-seaweedfs-data
+
+networks:
+  dokploy-network:
+    external: true
