@@ -18,6 +18,13 @@ public static class ErrorMessages
         public const string NotFound = "User with id '{0}' was not found.";
     }
 
+    public static class DatabaseScripts
+    {
+        public const string NotAcquired = "Call AcquireAsync before using the database script runner.";
+        public const string Missing = "The embedded database script '{0}' was not found.";
+        public const string NoRecords = "The database has tables but no records in public.schema_scripts, so its scripts were run by hand. Nothing was run. Record them first, or turn off Database:ApplyScriptsOnStartup.";
+    }
+
     public static class Files
     {
         public const string NotFound = "File with id '{0}' was not found.";

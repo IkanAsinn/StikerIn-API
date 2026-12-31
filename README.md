@@ -44,7 +44,7 @@ SeaweedFS is **not** part of `docker-compose.yml`. It runs as its own container 
 
 > The SQL in `StikerinApi/Data/Scripts` runs automatically only the **first** time the Postgres
 > container creates its volume. After adding a script, run it by hand or recreate the volume
-> (`docker compose down -v && docker compose up -d`). In production, `Data/migrate.sh` does this (see "Deployment").
+> (`docker compose down -v && docker compose up -d`). In production the API applies them itself (see "Deployment").
 
 ## Authentik setup
 
@@ -143,7 +143,7 @@ on the user's first request, by `CurrentUserMiddleware`. All other tables refer 
 
 | Section         | Class                  | Notes                                                       |
 |-----------------|------------------------|-------------------------------------------------------------|
-| `Database`      | `DatabaseOptions`      | `ConnectionString`                                          |
+| `Database`      | `DatabaseOptions`      | `ConnectionString`, `ApplyScriptsOnStartup` (default off)   |
 | `Auth`          | `AuthOptions`          | `Authority` (Authentik issuer), `Audience` (client id), `RequireHttpsMetadata` |
 | `Quota`         | `QuotaOptions`         | `DefaultQuotaBytes` for new users (default 200 MB)          |
 | `Storage`       | `StorageOptions`       | `ServiceUrl`, `PublicServiceUrl` (unset = `ServiceUrl`), `BucketName`, `AccessKey`, `SecretKey`, `Region`, `PresignedUrlExpiryMinutes` |
@@ -200,8 +200,7 @@ builds anything.
 
 1. **verify**: `dotnet build -warnaserror`. Any warning fails the pipeline.
 2. **build**: builds the `Dockerfile` for `linux/arm64` and pushes `ghcr.io/<owner>/<repo>:<sha>` and `:latest`.
-3. **deploy**: runs the migration service and waits for it (see "Database" below; if it fails, nothing is
-   deployed), then pins the Dokploy application to the `:<sha>` image (`application.saveDockerProvider`) and
+3. **deploy**: pins the Dokploy application to the `:<sha>` image (`application.saveDockerProvider`) and
    triggers `application.deploy`. To roll back, re-run an older workflow.
 
 On a pull request only **verify** runs: nothing is pushed to GHCR or deployed.
@@ -214,7 +213,6 @@ On a pull request only **verify** runs: nothing is pushed to GHCR or deployed.
 |----------|--------------------------|-----------------------------------------------------------------|
 | Variable | `DOKPLOY_URL`            | e.g. `https://dokploy.example.com`                              |
 | Variable | `DOKPLOY_APPLICATION_ID` | The Dokploy application id                                      |
-| Variable | `DOKPLOY_MIGRATION_COMPOSE_ID` | The id of the migration Compose service in Dokploy        |
 | Secret   | `DOKPLOY_API_KEY`        | Dokploy API key                                                 |
 | Secret   | `GHCR_USER` *(optional)* | GitHub user that can read the package                           |
 | Secret   | `GHCR_TOKEN` *(optional)*| PAT with `read:packages`. Without these, the GHCR package must be public. |
@@ -223,6 +221,7 @@ On a pull request only **verify** runs: nothing is pushed to GHCR or deployed.
 
 ```bash
 Database__ConnectionString=Host=...;Port=5432;Database=...;Username=...;Password=...
+Database__ApplyScriptsOnStartup=true
 Auth__Authority=https://<auth-domain>/application/o/stikerin/
 Auth__Audience=<client id>
 Storage__ServiceUrl=http://<seaweedfs container>:8333
@@ -234,27 +233,17 @@ OpenTelemetry__Endpoint=http://<otel-collector>:4317
 
 **Dokploy application → Domains**: route the domain to container port **8080**.
 
-**Database**: PostgreSQL **18+** (for `uuidv7()`). `StikerinApi/Data/migrate.sh` runs the scripts in
-`StikerinApi/Data/Scripts` that the database does not have yet, in order, and records them in
-`public.schema_migrations`. The workflow runs it before every deploy, through a migration service in Dokploy.
-The database needs no public port: add a Dokploy **Compose** service in the same project with
+**Database**: PostgreSQL **18+** (for `uuidv7()`). With `Database__ApplyScriptsOnStartup=true` the API runs the
+`StikerinApi/Data/Scripts` files the database has not run yet, in order, before it takes requests: a new script
+deploys with the code that needs it. Each script runs once in its own transaction and is recorded in
+`public.schema_scripts`; a failing script stops the start and leaves nothing behind. Never edit a script that has
+shipped; add a new numbered one. A database whose scripts were run by hand has no records, and the API refuses to
+run scripts on it.
 
-- Git provider: this repository's URL, branch `main`, compose path `deploy/migrate.compose.yml`
-- Environment: `PGHOST=<internal host of the database>` and `PGPASSWORD=<password>`
-
-and put its id in `DOKPLOY_MIGRATION_COMPOSE_ID`. Pressing **Deploy** on it runs it by hand. If a script fails,
-the deployment fails, nothing of that script is kept, and its error is in the logs of the `stikerin-migrate`
-container.
-
-A database whose scripts were applied by hand (or by the Postgres container of `docker-compose.yml`) has no
-records, and the migration refuses to touch it. Set `MIGRATE_BASELINE` to the number of the last script it
-already has, e.g. `010`, to record those as applied first.
-`010_upload_and_cleanup_hardening.sql` changes the sync cursor and the confirm step, so run it right before
-deploying the version that needs it; the previous version cannot sync against it.
-
-**SeaweedFS**: add another **Compose** service with compose path `deploy/seaweedfs.compose.yml` and the
-environment variables `S3_ACCESS_KEY` and `S3_SECRET_KEY` (long random letters and digits, the same values as
-the API's `Storage__AccessKey` / `Storage__SecretKey`). It creates the private `stikerin` bucket.
+**SeaweedFS**: add a Dokploy **Compose** service that reads this repository from git (branch `main`), with compose
+path `deploy/seaweedfs.compose.yml` and the environment variables `S3_ACCESS_KEY` and `S3_SECRET_KEY` (long random
+letters and digits, the same values as the API's `Storage__AccessKey` / `Storage__SecretKey`). It creates the
+private `stikerin` bucket.
 
 - `Storage__ServiceUrl=http://stikerin-seaweedfs:8333`
 - `Storage__PublicServiceUrl`: route a domain to service `stikerin-seaweedfs`, port **8333**
