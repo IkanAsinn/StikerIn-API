@@ -115,8 +115,18 @@ jobs:
       # (deploy/migrate.compose.yml) reads them from main; if it fails, the API is not deployed.
       - name: Migrate the database
         run: |
-          TITLE="Migrate ${GITHUB_SHA:0:7} (run ${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT})"
-          jq -n --arg id "$DOKPLOY_MIGRATION_COMPOSE_ID" --arg title "$TITLE" '{composeId: $id, title: $title}' \
+          deployments() {
+            curl --fail --silent --show-error --get \
+              --header "x-api-key: $DOKPLOY_API_KEY" \
+              --data-urlencode "composeId=$DOKPLOY_MIGRATION_COMPOSE_ID" \
+              "$DOKPLOY_URL/api/deployment.allByCompose"
+          }
+
+          # Dokploy replaces a deployment's title with the commit message, so the new one is recognised by
+          # not being in the list from before.
+          known=$(deployments | jq -c '[.[].deploymentId]')
+
+          jq -n --arg id "$DOKPLOY_MIGRATION_COMPOSE_ID" '{composeId: $id}' \
           | curl --fail --silent --show-error --output /dev/null --request POST \
               --header "Content-Type: application/json" \
               --header "x-api-key: $DOKPLOY_API_KEY" \
@@ -125,15 +135,21 @@ jobs:
 
           for attempt in $(seq 1 60); do
             sleep 5
-            status=$(curl --fail --silent --show-error --get \
-              --header "x-api-key: $DOKPLOY_API_KEY" \
-              --data-urlencode "composeId=$DOKPLOY_MIGRATION_COMPOSE_ID" \
-              "$DOKPLOY_URL/api/deployment.allByCompose" \
-              | jq -r --arg title "$TITLE" '[.[] | select(.title == $title)][0].status // "waiting"') || status=unknown
+            # A failed request counts as "not known yet" and is tried again.
+            new=$(deployments | jq -c --argjson known "$known" '[.[] | select(.deploymentId | IN($known[]) | not)][0] // {}') || new='{}'
+            status=$(jq -r '.status // "waiting"' <<< "$new")
             echo "Migration: $status"
             case "$status" in
-              done) exit 0 ;;
-              error|cancelled) echo "::error::The migration failed. See the stikerin-migrate container logs in Dokploy."; exit 1 ;;
+              done)
+                commit=$(jq -r '.description // ""' <<< "$new")
+                echo "$commit"
+                if [[ "$commit" != *"$GITHUB_SHA"* ]]; then
+                  echo "::warning::The migration ran from another commit than ${GITHUB_SHA:0:7}. Check that its Dokploy service follows main."
+                fi
+                exit 0 ;;
+              error|cancelled)
+                echo "::error::The migration failed. See the stikerin-migrate container logs in Dokploy."
+                exit 1 ;;
             esac
           done
           echo "::error::The migration did not finish within 5 minutes."
